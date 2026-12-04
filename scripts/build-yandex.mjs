@@ -34,7 +34,7 @@ fs.rmSync(out, { recursive: true, force: true });
 fs.cpSync(path.join(root, 'public'), out, {
   recursive: true,
   // a worker and an install manifest belong to wallrush.online, not to them
-  filter: (src) => !/[\\/](sw\.js|manifest\.json|robots\.txt|admin-\d+\.png)$/.test(src),
+  filter: (src) => !/[\\/](sw\.js|manifest\.json|robots\.txt|admin-\d+\.png)$/.test(src) && !/[\\/]dl([\\/]|$)/.test(src),
 });
 
 const file = path.join(out, 'index.html');
@@ -92,6 +92,6 @@ if (!args['no-zip']) {
   const zip = path.join(root, 'dist', 'wallrush-yandex.zip');
   fs.rmSync(zip, { force: true });
   // index.html at the root of the archive, which is what their upload expects
-  execFileSync('zip', ['-qr9', zip, '.'], { cwd: out });
+  execFileSync('zip', ['-qr9D', zip, '.'], { cwd: out });
   console.log(`zip: ${path.relative(root, zip)} (${(fs.statSync(zip).size / 1048576).toFixed(1)} MB)`);
 }
