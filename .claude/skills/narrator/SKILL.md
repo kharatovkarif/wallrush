@@ -5,6 +5,10 @@ description: Free voice-over (narrator voice) for WallRush videos and reels, gen
 
 # Narrator voice for videos
 
+**Owner's rule (4.12.2026): WallRush reels go WITHOUT narration.** A narrated
+WallRush reel was made once and the owner called it unnecessary. Use this skill
+only when a voice is asked for explicitly, for other videos.
+
 Kokoro (open source, Apache-2.0) runs on the CPU inside the session. The code
 comes from PyPI (`kokoro-onnx`), the model files from GitHub releases — both
 reachable from a cloud session without changing the network. Hugging Face is
