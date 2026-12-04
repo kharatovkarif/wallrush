@@ -136,7 +136,14 @@ html.yandex #overlay-push, html.yandex #premium-card, html.yandex #auth-buttons,
 html.yandex #auth-form, html.yandex #logged-box, html.yandex #guest-hint,
 html.yandex #install-row, html.yandex #push-row, html.yandex #push-blocked-note,
 html.yandex .social-label, html.yandex .social-row, html.yandex #invite-share,
-html.yandex #btn-invite-friend, html.yandex a[href="/reviews"] { display: none !important; }
+html.yandex #btn-invite-friend, html.yandex a[href="/reviews"],
+html.yandex #tn-banner, html.yandex .side-row, html.yandex .social-block, html.yandex .about,
+html.yandex .setting-row:has(#btn-open-reviews) { display: none !important; }
+/* No page scrollbar there (their rule 1.10.2): the page itself never scrolls,
+   #app scrolls inside it, and without a visible bar. */
+html.yandex, html.yandex body { height: 100%; overflow: hidden; }
+html.yandex #app { height: 100dvh; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+html.yandex #app::-webkit-scrollbar { display: none; }
 
 /* The one paragraph that is real text in the served file, and the only place
    on the home screen that says in plain words what this game is. Quiet, at the

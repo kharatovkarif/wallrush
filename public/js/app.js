@@ -1,16 +1,16 @@
 // WallRush client app: screens, board UI, online play (WebSocket), AI mode, auth.
-import { initialState, applyMove, pawnMoves, canPlaceWall, goalRow, cloneState, wallBetween, N } from './engine.js?v=207';
-import { scheduleTick } from './sfx.js?v=207';
-import { aiMove } from './ai.js?v=207';
-import { makeT, LANGS, LANG_CODES, RTL, loadLang } from './i18n.js?v=207';
-import { rankOf, nextRank } from './ranks.js?v=207';
-import { flameClass, isMilestone, FLAMES, MILESTONES } from './streak.js?v=207';
-import { checkNick, nickOk, randomNick } from './nick.js?v=207';
+import { initialState, applyMove, pawnMoves, canPlaceWall, goalRow, cloneState, wallBetween, N } from './engine.js?v=208';
+import { scheduleTick } from './sfx.js?v=208';
+import { aiMove } from './ai.js?v=208';
+import { makeT, LANGS, LANG_CODES, RTL, loadLang } from './i18n.js?v=208';
+import { rankOf, nextRank } from './ranks.js?v=208';
+import { flameClass, isMilestone, FLAMES, MILESTONES } from './streak.js?v=208';
+import { checkNick, nickOk, randomNick } from './nick.js?v=208';
 import {
   embedded, initPortal, inPortal, portalAd, portalPlaying, portalHappy,
   portalLoaded, portalInviteCode, portalShowInvite, portalHideInvite, portalInstant,
   portalRoom, portalOnJoin, portalInviteLink, portalMuted, portalOnMute, portalUserName, portalLang,
-} from './portal.js?v=207';
+} from './portal.js?v=208';
 
 /* ================= state ================= */
 const $ = (id) => document.getElementById(id);
@@ -61,7 +61,8 @@ let audioCtx = null;
 // The sounds themselves live in sfx.js, so the video of a finished game can be
 // given exactly these and not an imitation of them.
 function tick(mine, wall = false, soft = false) {
-  if (!soundOn || portalMute) return;
+  // a hidden tab is silent: nobody is looking, and Yandex requires it (1.3)
+  if (!soundOn || portalMute || document.hidden) return;
   try {
     audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
     if (audioCtx.state === 'suspended') audioCtx.resume();
@@ -266,7 +267,7 @@ function getAiWorker() {
   if (aiWorker === false) return null;
   if (!aiWorker) {
     try {
-      aiWorker = new Worker('js/ai-worker.js?v=207', { type: 'module' });
+      aiWorker = new Worker('js/ai-worker.js?v=208', { type: 'module' });
       aiWorker.onmessage = (e) => {
         const cb = aiPending.get(e.data.id);
         aiPending.delete(e.data.id);
@@ -324,8 +325,22 @@ function toast(msg) {
 }
 
 /* ================= i18n ================= */
+/* The Yandex build words a few things its own way. "AI" there reads as the
+   generative kind their rules forbid (1.23), while ours is a board-game
+   opponent — so it is called the computer. */
+const YANDEX_TEXT = {
+  ru: { play_ai: 'Против компьютера', vs_ai: 'Против компьютера', ai_title: 'Уровень компьютера',
+        offline_bar: 'Нет интернета — можно играть против компьютера' },
+  en: { play_ai: 'Vs computer', vs_ai: 'Vs computer', ai_title: 'Computer level',
+        offline_bar: 'No connection — you can still play the computer' },
+};
+
 function applyI18n() {
   t = makeT(lang);
+  if (window.WR_YANDEX && YANDEX_TEXT[lang]) {
+    const base = t, own = YANDEX_TEXT[lang];
+    t = (key) => (key in own ? own[key] : base(key));
+  }
   document.documentElement.lang = lang;
   document.documentElement.dir = RTL.has(lang) ? 'rtl' : 'ltr';
   document.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = t(el.dataset.i18n); });
@@ -370,6 +385,7 @@ function show(screenId) {
   // land the reader halfway down that one too — straight into the prices,
   // with the numbers they are supposed to read first left above them.
   window.scrollTo(0, 0);
+  $('app').scrollTop = 0;   // in the Yandex build #app is what scrolls, not the page
   const nav = $('bottom-nav');
   const playing = screenId === 'screen-game' || screenId === 'screen-waiting';
   nav.classList.toggle('hidden', playing);
@@ -2650,7 +2666,7 @@ $('rp-clip').addEventListener('click', async () => {
   playReplay(false);                       // one thing on the screen at a time
   clipLabel(t('clip_making').replace('%n', '0'), { busy: true });
   try {
-    const { makeClip } = await import('./clip.js?v=207');
+    const { makeClip } = await import('./clip.js?v=208');
     const last = game.history[game.history.length - 1];
     const winner = last?.winner ?? game.state?.winner ?? null;
     const quad = isQuad();
@@ -3941,6 +3957,18 @@ $('rv-list').addEventListener('click', async (e) => {
 });
 
 /* ================= PWA: installable app ================= */
+// A long press or a right click opens nothing of the browser's (Yandex 1.6.1.8, 1.6.2.7).
+if (window.WR_YANDEX) {
+  document.addEventListener('contextmenu', (e) => {
+    if (!e.target.closest('input, textarea')) e.preventDefault();
+  });  // #app is the column that scrolls; a wheel turned beside it, over the
+  // empty margins on a wide screen, scrolls it too
+  document.addEventListener('wheel', (e) => {
+    const app = $('app');
+    if (!app.contains(e.target)) app.scrollTop += e.deltaY;
+  }, { passive: true });
+}
+
 // not in the Yandex archive: their hosting is not ours to install workers on
 if ('serviceWorker' in navigator && !window.WR_YANDEX) {
   window.addEventListener('load', () => {
@@ -4354,7 +4382,6 @@ window.addEventListener('resize', () => {
    new part is reading their code instead of ours out of the address bar. */
 async function takePortalInvite() {
   if (!inPortal()) return;
-  portalLoaded();
 
   // Their mute switch, now and whenever it is touched.
   portalMute = portalMuted();
@@ -4416,6 +4443,8 @@ async function boot() {
   logVisit(false);
   updateProfileUI();
   renderOnlineState();
+  // the menu is drawn and can be played: the portal's loading screen may go
+  portalLoaded();
   connectWs();
   try {
     config = await (await fetch('/api/config')).json();
