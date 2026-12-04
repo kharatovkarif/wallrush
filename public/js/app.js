@@ -1,16 +1,16 @@
 // WallRush client app: screens, board UI, online play (WebSocket), AI mode, auth.
-import { initialState, applyMove, pawnMoves, canPlaceWall, goalRow, cloneState, wallBetween, N } from './engine.js?v=206';
-import { scheduleTick } from './sfx.js?v=206';
-import { aiMove } from './ai.js?v=206';
-import { makeT, LANGS, LANG_CODES, RTL, loadLang } from './i18n.js?v=206';
-import { rankOf, nextRank } from './ranks.js?v=206';
-import { flameClass, isMilestone, FLAMES, MILESTONES } from './streak.js?v=206';
-import { checkNick, nickOk, randomNick } from './nick.js?v=206';
+import { initialState, applyMove, pawnMoves, canPlaceWall, goalRow, cloneState, wallBetween, N } from './engine.js?v=207';
+import { scheduleTick } from './sfx.js?v=207';
+import { aiMove } from './ai.js?v=207';
+import { makeT, LANGS, LANG_CODES, RTL, loadLang } from './i18n.js?v=207';
+import { rankOf, nextRank } from './ranks.js?v=207';
+import { flameClass, isMilestone, FLAMES, MILESTONES } from './streak.js?v=207';
+import { checkNick, nickOk, randomNick } from './nick.js?v=207';
 import {
   embedded, initPortal, inPortal, portalAd, portalPlaying, portalHappy,
   portalLoaded, portalInviteCode, portalShowInvite, portalHideInvite, portalInstant,
-  portalRoom, portalOnJoin, portalInviteLink, portalMuted, portalOnMute, portalUserName,
-} from './portal.js?v=206';
+  portalRoom, portalOnJoin, portalInviteLink, portalMuted, portalOnMute, portalUserName, portalLang,
+} from './portal.js?v=207';
 
 /* ================= state ================= */
 const $ = (id) => document.getElementById(id);
@@ -266,7 +266,7 @@ function getAiWorker() {
   if (aiWorker === false) return null;
   if (!aiWorker) {
     try {
-      aiWorker = new Worker('js/ai-worker.js?v=206', { type: 'module' });
+      aiWorker = new Worker('js/ai-worker.js?v=207', { type: 'module' });
       aiWorker.onmessage = (e) => {
         const cb = aiPending.get(e.data.id);
         aiPending.delete(e.data.id);
@@ -756,8 +756,11 @@ function watchdogTick() {
 }
 
 function connectWs() {
-  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  // In the Yandex archive the page comes from their servers and only the match
+  // server is ours, so its address is given (WR_SERVER) rather than assumed.
+  const base = window.WR_SERVER ? new URL(window.WR_SERVER) : location;
+  const proto = base.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${base.host}/ws`);
   ws.onopen = async () => {
     reconnectDelay = 500;
     wsReady = true;
@@ -1398,8 +1401,12 @@ function buildBoard() {
   const { cols, rows } = dims();
   // race board is taller than wide — cap width so the whole board fits on screen
   board.style.aspectRatio = `${cols * 1.3 + 0.3} / ${rows * 1.3 + 0.3}`;
-  board.style.maxWidth = isRace() ? 'min(80vw, 46dvh)'
-    : isQuad() ? 'min(94vw, 58dvh)' : 'min(87vw, 55dvh)';
+  // A wide, short window — the Yandex Games frame on a computer — has to show
+  // the whole game without scrolling, so the board gives up some height there.
+  const wide = Boolean(window.WR_YANDEX) && innerWidth > innerHeight;
+  board.style.maxWidth = isRace() ? (wide ? 'min(80vw, 33dvh, calc((100dvh - 380px) / 1.43))' : 'min(80vw, 46dvh)')
+    : isQuad() ? (wide ? 'min(94vw, 47dvh, calc(100dvh - 330px))' : 'min(94vw, 58dvh)')
+    : (wide ? 'min(87vw, 47dvh, calc(100dvh - 380px))' : 'min(87vw, 55dvh)');
   computeGeo();
   board.innerHTML = '';
   cellEls = [];
@@ -2643,7 +2650,7 @@ $('rp-clip').addEventListener('click', async () => {
   playReplay(false);                       // one thing on the screen at a time
   clipLabel(t('clip_making').replace('%n', '0'), { busy: true });
   try {
-    const { makeClip } = await import('./clip.js?v=206');
+    const { makeClip } = await import('./clip.js?v=207');
     const last = game.history[game.history.length - 1];
     const winner = last?.winner ?? game.state?.winner ?? null;
     const quad = isQuad();
@@ -3934,7 +3941,8 @@ $('rv-list').addEventListener('click', async (e) => {
 });
 
 /* ================= PWA: installable app ================= */
-if ('serviceWorker' in navigator) {
+// not in the Yandex archive: their hosting is not ours to install workers on
+if ('serviceWorker' in navigator && !window.WR_YANDEX) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   });
@@ -4398,6 +4406,10 @@ async function boot() {
   // and lands in the room on the first connection rather than the second.
   await initPortal();
   await takePortalInvite();   // the nick it may set has to be in place before hello
+  // On Yandex the language is the one chosen on their site — their moderation
+  // checks for exactly that — unless the player has picked one here by hand.
+  const pl = portalLang();
+  if (pl && !localStorage.getItem('wr_lang')) lang = SUPPORTED.has(pl) ? pl : (CIS_LANGS.includes(pl) ? 'ru' : 'en');
   buildLangList();
   await loadLang(lang);            // detected pack, if it is not ru/en
   applyI18n();

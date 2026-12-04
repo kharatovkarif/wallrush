@@ -1,5 +1,6 @@
 // WallRush online rooms: lobby, matches, clocks, reconnect, rematch, emoji.
 // Server is authoritative: it validates every move with the shared engine.
+import { isYandexOrigin } from './portals.js';
 import { initialState, applyMove, eliminate, isAlive, aliveCount, playersIn } from '../public/js/engine.js';
 import { pointsDelta, quadPointsDelta } from '../public/js/ranks.js';
 import { streakState, canRestore, pendingStreak, freeRestore, localDay } from '../public/js/streak.js';
@@ -450,6 +451,8 @@ function sameOrigin(req) {
   let ok = false;
   try {
     ok = Boolean(origin && host) && new URL(origin).hostname === host.split(':')[0];
+    // the Yandex Games archive: their page, our match server
+    if (!ok) ok = isYandexOrigin(origin);
   } catch {
     ok = false;
   }

@@ -1,4 +1,4 @@
-/* Everything CrazyGames, kept in one file.
+/* Everything for the game portals — CrazyGames and Yandex Games — kept in one file.
 
    The same build serves two places. On wallrush.online the game is its own
    page and nothing in here runs: `embedded` comes out false, the SDK is never
@@ -20,19 +20,27 @@
 
 const SDK_SRC = 'https://sdk.crazygames.com/crazygames-sdk-v3.js';
 
+/* Yandex Games is the other portal, and a different arrangement: the game is
+   uploaded to them as an archive, so the page itself comes from their servers
+   and only the match server and the API are ours. The archive is made by
+   scripts/build-yandex.mjs, which sets WR_YANDEX before anything runs; on
+   wallrush.online it is never set and none of the Yandex code below runs. */
+const YANDEX = Boolean(window.WR_YANDEX);
+
 // A cross-origin parent makes even reading window.top throw, and that throw is
 // itself the answer: something is framing us.
-export const embedded = (() => {
+export const embedded = YANDEX || (() => {
   try { return window.self !== window.top; } catch { return true; }
 })();
 
 let sdk = null;      // set only once init has succeeded on their site
+let yx = null;       // the Yandex SDK, once YaGames.init() has answered
 let ready = null;    // the in-flight init, so a second call waits rather than repeats
 
-function loadScript() {
+function loadScript(src = SDK_SRC) {
   return new Promise((resolve, reject) => {
     const s = document.createElement('script');
-    s.src = SDK_SRC;
+    s.src = src;
     s.async = true;
     s.onload = resolve;
     s.onerror = () => reject(new Error('sdk script failed'));
@@ -47,6 +55,7 @@ function loadScript() {
 export function initPortal() {
   if (ready) return ready;
   ready = (async () => {
+    if (YANDEX) return initYandex();
     if (!embedded) return null;
     try {
       await loadScript();
@@ -66,7 +75,59 @@ export function initPortal() {
   return ready;
 }
 
-export const inPortal = () => Boolean(sdk);
+async function initYandex() {
+  try {
+    // their hosting serves the SDK at this exact path; it exists nowhere else
+    await loadScript('/sdk.js');
+    if (!window.YaGames) return null;
+    yx = await window.YaGames.init();
+    // Their pause: the tab hidden, their own overlay opened. Our sound goes
+    // quiet with it, the same as during their ads.
+    try {
+      yx.on('game_api_pause', () => yxSound(false));
+      yx.on('game_api_resume', () => yxSound(true));
+    } catch {}
+    return yx;
+  } catch (e) {
+    console.warn('portal: Yandex SDK unavailable —', e.message);
+    return null;
+  }
+}
+
+export const inPortal = () => Boolean(sdk || yx);
+export const inYandex = () => Boolean(yx);
+
+// The language their player chose on Yandex. Their moderation checks that the
+// game follows it, so it outranks the browser's.
+export function portalLang() {
+  try { return yx ? String(yx.environment.i18n.lang || '').slice(0, 2).toLowerCase() : ''; } catch { return ''; }
+}
+
+/* Every ad of theirs must play in silence: the game's own sound is cut when
+   the ad opens and given back when it closes. The game hands its mute switch
+   in through portalOnMute, the same one CrazyGames' button uses. */
+let muteHandler = null;
+function yxSound(on) { try { muteHandler && muteHandler(!on); } catch {} }
+
+function yandexAd(kind, done) {
+  const opened = () => yxSound(false);
+  if (kind === 'rewarded') {
+    let earned = false;
+    yx.adv.showRewardedVideo({ callbacks: {
+      onOpen: opened,
+      onRewarded: () => { earned = true; },
+      onClose: () => { yxSound(true); done(earned); },
+      onError: () => { yxSound(true); done(false); },
+    } });
+  } else {
+    yx.adv.showFullscreenAdv({ callbacks: {
+      onOpen: opened,
+      onClose: (wasShown) => { yxSound(true); done(Boolean(wasShown)); },
+      onError: () => { yxSound(true); done(false); },
+      onOffline: () => { yxSound(true); done(false); },
+    } });
+  }
+}
 
 /* ---------- their ads ----------
    Resolves true only when an ad actually played through. Everything else —
@@ -74,9 +135,14 @@ export const inPortal = () => Boolean(sdk);
    caller carries on as if nothing had been asked for. */
 export function portalAd(kind = 'midgame') {
   return new Promise((resolve) => {
-    if (!sdk) { resolve(false); return; }
+    if (!sdk && !yx) { resolve(false); return; }
     let settled = false;
     const done = (ok) => { if (!settled) { settled = true; resolve(ok); } };
+    if (yx) {
+      try { yandexAd(kind, done); } catch { done(false); }
+      setTimeout(() => done(false), 45000);
+      return;
+    }
     try {
       sdk.ad.requestAd(kind, {
         adStarted: () => {},
@@ -94,6 +160,11 @@ export function portalAd(kind = 'midgame') {
    out of the middle of one. */
 export function portalPlaying(on) {
   try {
+    if (yx) {
+      const g = yx.features && yx.features.GameplayAPI;
+      if (g) { if (on) g.start(); else g.stop(); }
+      return;
+    }
     if (!sdk) return;
     if (on) sdk.game.gameplayStart(); else sdk.game.gameplayStop();
   } catch { /* their call, their problem */ }
@@ -108,6 +179,7 @@ export function portalHappy() {
 // the loaded SDK actually has is the one that runs.
 export function portalLoaded() {
   try {
+    if (yx) { yx.features && yx.features.LoadingAPI && yx.features.LoadingAPI.ready(); return; }
     if (!sdk) return;
     (sdk.game.loadingStop || sdk.game.sdkGameLoadingStop).call(sdk.game);
   } catch {}
@@ -202,6 +274,7 @@ export function portalMuted() {
 }
 
 export function portalOnMute(handler) {
+  muteHandler = handler;
   try {
     if (!sdk || !sdk.game.addSettingsChangeListener) return;
     sdk.game.addSettingsChangeListener((s) => handler(Boolean(s && s.muteAudio)));
@@ -214,6 +287,11 @@ export function portalOnMute(handler) {
    person across the board is the person they meant to play. */
 export async function portalUserName() {
   try {
+    if (yx) {
+      // only a signed-in Yandex player has a name; nobody is asked to sign in
+      const p = await yx.getPlayer({ scopes: false });
+      return (p && p.isAuthorized && p.isAuthorized() && p.getName()) ? String(p.getName()) : '';
+    }
     if (!sdk || !sdk.user) return '';
     if (sdk.user.isUserAccountAvailable === false) return '';
     const u = await sdk.user.getUser();

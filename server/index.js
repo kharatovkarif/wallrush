@@ -1,4 +1,5 @@
 // WallRush server: static frontend + REST API + WebSocket game server.
+import { isYandexOrigin } from './portals.js';
 import express from 'express';
 import { createHash, createHmac, timingSafeEqual as safeEq } from 'node:crypto';
 import fs from 'node:fs';
@@ -48,6 +49,21 @@ app.get('/.well-known/assetlinks.json', (req, res) => {
   }]);
 });
 app.use(express.json());
+
+/* The Yandex Games archive calls this API from their servers' origin. Only
+   that origin is answered with CORS headers; every other request is untouched
+   and stays same-origin as it always was. */
+app.use('/api', (req, res, next) => {
+  const origin = req.headers.origin;
+  if (!isYandexOrigin(origin)) return next();
+  res.set('Access-Control-Allow-Origin', origin);
+  res.set('Vary', 'Origin');
+  res.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-device');
+  res.set('Access-Control-Max-Age', '86400');
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
 
 /* Pages a search engine can read: the Russian landing page, the rules, help,
    terms and privacy at addresses of their own, the sitemap, and "/" itself —

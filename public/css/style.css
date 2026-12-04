@@ -126,6 +126,17 @@ html[data-theme="dark"] .side-support { color: #ffd76a; background: rgba(255, 19
 /* Inside a portal our own banners never load, so their reserved height would
    be three empty gaps down the page. */
 html.embedded .hta { display: none !important; }
+/* The Yandex Games archive (scripts/build-yandex.mjs). Their rules: no links
+   out of the game, no payments or sign-in of our own, no app or notification
+   prompts. Everything of that kind is simply not shown there; the game
+   itself, rooms by code, friends and the leaderboard all stay. */
+html.yandex #install-banner, html.yandex #signin-banner, html.yandex #premium-pill,
+html.yandex #tester-banner, html.yandex #overlay-tester, html.yandex #overlay-premium,
+html.yandex #overlay-push, html.yandex #premium-card, html.yandex #auth-buttons,
+html.yandex #auth-form, html.yandex #logged-box, html.yandex #guest-hint,
+html.yandex #install-row, html.yandex #push-row, html.yandex #push-blocked-note,
+html.yandex .social-label, html.yandex .social-row, html.yandex #invite-share,
+html.yandex #btn-invite-friend, html.yandex a[href="/reviews"] { display: none !important; }
 
 /* The one paragraph that is real text in the served file, and the only place
    on the home screen that says in plain words what this game is. Quiet, at the
