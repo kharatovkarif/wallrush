@@ -1,16 +1,16 @@
 // WallRush client app: screens, board UI, online play (WebSocket), AI mode, auth.
-import { initialState, applyMove, pawnMoves, canPlaceWall, goalRow, cloneState, wallBetween, N } from './engine.js?v=210';
-import { scheduleTick } from './sfx.js?v=210';
-import { aiMove } from './ai.js?v=210';
-import { makeT, LANGS, LANG_CODES, RTL, loadLang } from './i18n.js?v=210';
-import { rankOf, nextRank } from './ranks.js?v=210';
-import { flameClass, isMilestone, FLAMES, MILESTONES } from './streak.js?v=210';
-import { checkNick, nickOk, randomNick } from './nick.js?v=210';
+import { initialState, applyMove, pawnMoves, canPlaceWall, goalRow, cloneState, wallBetween, N } from './engine.js?v=211';
+import { scheduleTick } from './sfx.js?v=211';
+import { aiMove } from './ai.js?v=211';
+import { makeT, LANGS, LANG_CODES, RTL, loadLang } from './i18n.js?v=211';
+import { rankOf, nextRank } from './ranks.js?v=211';
+import { flameClass, isMilestone, FLAMES, MILESTONES } from './streak.js?v=211';
+import { checkNick, nickOk, randomNick } from './nick.js?v=211';
 import {
   embedded, initPortal, inPortal, portalAd, portalPlaying, portalHappy,
   portalLoaded, portalInviteCode, portalShowInvite, portalHideInvite, portalInstant,
   portalRoom, portalOnJoin, portalInviteLink, portalMuted, portalOnMute, portalUserName, portalLang,
-} from './portal.js?v=210';
+} from './portal.js?v=211';
 
 /* ================= state ================= */
 const $ = (id) => document.getElementById(id);
@@ -267,7 +267,7 @@ function getAiWorker() {
   if (aiWorker === false) return null;
   if (!aiWorker) {
     try {
-      aiWorker = new Worker('js/ai-worker.js?v=210', { type: 'module' });
+      aiWorker = new Worker('js/ai-worker.js?v=211', { type: 'module' });
       aiWorker.onmessage = (e) => {
         const cb = aiPending.get(e.data.id);
         aiPending.delete(e.data.id);
@@ -2666,7 +2666,7 @@ $('rp-clip').addEventListener('click', async () => {
   playReplay(false);                       // one thing on the screen at a time
   clipLabel(t('clip_making').replace('%n', '0'), { busy: true });
   try {
-    const { makeClip } = await import('./clip.js?v=210');
+    const { makeClip } = await import('./clip.js?v=211');
     const last = game.history[game.history.length - 1];
     const winner = last?.winner ?? game.state?.winner ?? null;
     const quad = isQuad();
@@ -2907,7 +2907,12 @@ $('tester-banner').hidden = !testerShown();
 if (/[?&]tester=1/.test(location.search) && testerShown()) setTimeout(() => { location.href = PLAY_URL; }, 1200);
 // Inside the app: one day of testing per date, counted on the account.
 async function testerPing() {
-  if (!window.WR_TWA || !session) return;
+  if (!window.WR_TWA) return;
+  // every launch of the app, guest or signed in (the admin's "Приложение")
+  authHeaders().catch(() => ({})).then(h => fetch('/api/app/ping', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(h || {}) }, body: JSON.stringify({ device: deviceId }),
+  })).catch(() => {});
+  if (!session) return;
   try {
     const auth = await authHeaders();
     fetch('/api/tester/ping', { method: 'POST', headers: { 'Content-Type': 'application/json', ...auth }, body: '{}' }).catch(() => {});

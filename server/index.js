@@ -439,6 +439,31 @@ app.post('/api/tester/join', async (req, res) => {
   if (error) { console.error('tester join failed:', error.message); return res.status(500).json({ error: 'failed' }); }
   res.json({ ok: true, gmail });
 });
+/* Every launch of the Google Play app, guest or not: one row per device, one
+   day counted per date, the account attached when there is one. The admin's
+   "Приложение" page counts these. */
+app.post('/api/app/ping', async (req, res) => {
+  res.json({ ok: true });
+  if (!dbEnabled) return;
+  try {
+    const device = String(req.body?.device || '').slice(0, 64);
+    if (!/^[\w-]{8,64}$/.test(device)) return;
+    const user = await verifyUser(bearer(req)).catch(() => null);
+    const today = new Date().toISOString().slice(0, 10);
+    const { data: row } = await supa.from('app_devices')
+      .select('days, last_day, user_id').eq('device_id', device).maybeSingle();
+    await supa.from('app_devices').upsert({
+      device_id: device,
+      user_id: user?.id || row?.user_id || null,
+      last_at: new Date().toISOString(),
+      last_day: today,
+      days: (row?.days || 0) + (row?.last_day === today ? 0 : 1),
+    }, { onConflict: 'device_id' });
+  } catch (e) {
+    console.error('app ping failed:', e.message);
+  }
+});
+
 // Sent by the app itself (the TWA) once per launch: one day counted per date.
 app.post('/api/tester/ping', async (req, res) => {
   res.json({ ok: true });
@@ -1368,7 +1393,7 @@ const NAV_ITEMS = [
   ['watch', 'Честность', '<path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z"/>'],
 ];
 // Sections that are not on the menu light up the one they belong to.
-const NAV_PARENT = { days: 'obzor', audience: 'sources', premium: 'obzor', testers: 'obzor' };
+const NAV_PARENT = { days: 'obzor', audience: 'sources', premium: 'obzor', testers: 'obzor', app: 'obzor' };
 /* Живы ли боты — так, чтобы это было видно сразу, а не пришлось искать.
 
    Они существуют внутри процесса и не оставляют следов, пока их партия не
@@ -1868,7 +1893,7 @@ app.get('/admin', async (req, res) => {
   const cnt = async (q) => (await q).count || 0;
   const today = mskDayStart(Date.now());
   const todayStartIso = new Date(today * dayMs - 3 * 3600e3).toISOString();
-  const view = ['obzor', 'people', 'audience', 'sources', 'days', 'reviews', 'watch', 'premium', 'testers'].includes(String(req.query.view))
+  const view = ['obzor', 'people', 'audience', 'sources', 'days', 'reviews', 'watch', 'premium', 'testers', 'app'].includes(String(req.query.view))
     ? String(req.query.view) : 'obzor';
 
 
@@ -2240,6 +2265,68 @@ ${(contracts || []).map(buyer).join('') || '<p class="note">Пока никто 
 <div class="adreq">${stops.map(evRow).join('') || '<p class="note">Ни одной.</p>'}</div>
 <p class="sect" style="margin-top:22px">Все события от lava.top — последние 200</p>
 <div class="adreq">${(events || []).map(evRow).join('') || '<p class="note">Пока ни одного.</p>'}</div>`;
+  } else if (view === 'app') {
+    /* ----- the Google Play app -----
+       Devices: every launch since 12 Dec 2026 (/api/app/ping). Accounts: also
+       the signed-in players the closed test counted from 25 Nov. Premium rows
+       on top and lit, with when it started and when it ends. */
+    const now = Date.now(), nowIso = new Date(now).toISOString();
+    const ago = (d) => new Date(now - d * dayMs).toISOString();
+    const devCount = async (since) => {
+      let q = supa.from('app_devices').select('device_id', { count: 'exact', head: true });
+      if (since) q = q.gte('last_at', since);
+      const { count } = await q; return count || 0;
+    };
+    const [devAll, dev1, dev7] = await Promise.all([devCount(null), devCount(ago(1)), devCount(ago(7))]);
+    const acc = new Map();   // user_id -> { days, first, last }
+    const { data: tr } = await supa.from('android_testers').select('user_id, app_days, app_first, app_last').gt('app_days', 0).limit(5000);
+    for (const r of tr || []) acc.set(r.user_id, { days: r.app_days, first: r.app_first, last: r.app_last });
+    const { data: dv } = await supa.from('app_devices').select('user_id, days, first_at, last_at').not('user_id', 'is', null).limit(5000);
+    for (const r of dv || []) {
+      const a = acc.get(r.user_id) || { days: 0, first: null, last: null };
+      a.days = Math.max(a.days, r.days);
+      if (!a.first || r.first_at < a.first) a.first = r.first_at;
+      if (!a.last || r.last_at.slice(0, 10) > String(a.last).slice(0, 10)) a.last = r.last_at;
+      acc.set(r.user_id, a);
+    }
+    const ids = [...acc.keys()];
+    const prof = new Map(), deals = new Map();
+    for (let i = 0; i < ids.length; i += 300) {
+      const part = ids.slice(i, i + 300);
+      const { data: ps } = await supa.from('profiles').select('id, nick, premium_until').in('id', part);
+      for (const x of ps || []) prof.set(x.id, x);
+      const { data: cs } = await supa.from('premium_contracts').select('user_id, contract_id, plan, status, created_at, paid_until')
+        .in('user_id', part).gt('paid_until', nowIso);
+      for (const c of cs || []) { if (!deals.has(c.user_id)) deals.set(c.user_id, []); deals.get(c.user_id).push(c); }
+    }
+    const kind = (c) => c.contract_id.startsWith('tester:') ? 'тест' : c.contract_id.startsWith('tourney:') ? 'турнир' : `куплен (${c.plan === 'year' ? 'год' : c.plan === 'half' ? '6 мес' : 'месяц'})`;
+    const list = ids.map(id => {
+      const p = prof.get(id) || {}, a = acc.get(id), cs = deals.get(id) || [];
+      const on = Boolean(p.premium_until && p.premium_until > nowIso);
+      const from = cs.length ? cs.map(c => c.created_at).sort()[0] : null;
+      return { id, nick: p.nick || '—', ...a, on, until: p.premium_until, from, why: [...new Set(cs.map(kind))].join(' + ') };
+    }).sort((x, y) => (y.on - x.on) || String(y.last || '').localeCompare(String(x.last || '')));
+    const prem = list.filter(r => r.on);
+    const d = (iso) => iso ? mskDdMm(String(iso).slice(0, 10)) : '—';
+    const left = (iso) => Math.max(0, Math.ceil((new Date(iso).getTime() - now) / dayMs));
+    const row = (r) => `<div class="ar-line" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;${r.on ? 'background:linear-gradient(90deg,#fff3c4,#ffe08a);border-radius:12px;padding:10px 12px;margin:6px 0;color:#3a2a00' : ''}">
+      <b>${r.on ? '💎 ' : ''}${esc(r.nick)}</b>
+      <small>· дней в приложении: <b>${r.days || 0}</b> · первый раз ${d(r.first)} · последний ${d(r.last)}</small>
+      ${r.on ? `<small style="width:100%">Premium: с <b>${d(r.from)}</b> до <b>${d(r.until)}</b> (осталось ${left(r.until)} дн.)${r.why ? ` · ${esc(r.why)}` : ''}</small>` : ''}
+    </div>`;
+    content = `<h2>📲 Приложение Google Play</h2>
+<div class="grid2">
+  ${statCard('📲', 'Устройств открывали', num(devAll))}
+  ${statCard('🟢', 'Открывали за сутки', num(dev1))}
+  ${statCard('📅', 'Открывали за 7 дней', num(dev7))}
+  ${statCard('👤', 'Аккаунтов в приложении', num(list.length))}
+  ${statCard('💎', 'Из них с Premium', num(prem.length))}
+</div>
+<p class="note" style="margin:6px 0 14px">Устройства считаются с 12 декабря (все запуски, и гости). Аккаунты — вошедшие в приложении игроки, с 25 ноября. Сколько всего скачиваний — в Play Console → Статистика.</p>
+<p class="sect">С Premium (${num(prem.length)})</p>
+<div class="adreq">${prem.map(row).join('') || '<p class="note">Пока никого.</p>'}</div>
+<p class="sect" style="margin-top:22px">Остальные (${num(list.length - prem.length)})</p>
+<div class="adreq">${list.filter(r => !r.on).map(row).join('') || '<p class="note">Пока никого.</p>'}</div>`;
   } else if (view === 'testers') {
     /* ----- testers of the Google Play app -----
        New requests on top. The owner copies the addresses into Play Console
@@ -2517,6 +2604,7 @@ ${period === 'today' && !short ? `<p class="cmp-note" style="margin-top:12px">Д
 <p class="h">Подробнее</p>
 <div class="list">
   <a class="li" href="/admin?key=${ADMIN_KEY}&view=premium"><div class="ic">💎</div><div class="t"><b>Premium</b><small>кто купил, когда, сколько, отмены и возвраты</small></div><div class="n">${num(premiumNow)}</div><span class="go">›</span></a>
+  <a class="li" href="/admin?key=${ADMIN_KEY}&view=app"><div class="ic">📲</div><div class="t"><b>Приложение Google Play</b><small>кто скачал и играет · у кого Premium и до какого</small></div><span class="go">›</span></a>
   <a class="li" href="/admin?key=${ADMIN_KEY}&view=testers"><div class="ic">📱</div><div class="t"><b>Тестировщики Android</b><small>заявки в тест Google Play: добавить и уведомить</small></div><div class="n">${num(testersWaiting)}</div><span class="go">›</span></a>
   <a class="li" href="/admin?key=${ADMIN_KEY}&view=days"><div class="ic">📅</div><div class="t"><b>По дням</b><small>две недели: новые, заходы, партии, по часам</small></div><span class="go">›</span></a>
 </div>
