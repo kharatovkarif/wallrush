@@ -210,6 +210,12 @@ app.get('/api/profile', async (req, res) => {
       // so a renewal that clears late does not switch premium off overnight
       prof.premium_paid_until = st?.paidUntil || null;
     } catch { /* shown as not renewing */ }
+    // a tester's month of Premium: the game says so once, in a window
+    try {
+      const { data: tr } = await supa.from('android_testers')
+        .select('premium_given_at, reward_seen_at').eq('user_id', user.id).maybeSingle();
+      if (tr?.premium_given_at && !tr.reward_seen_at) prof.tester_gift = { until: prof.premium_until };
+    } catch { /* no window, the Premium is there all the same */ }
   }
   res.json({ profile: prof });
 });
@@ -355,6 +361,14 @@ app.post('/api/streak/restore', async (req, res) => {
 
 // A nickname the rules no longer allow is replaced by hand, and the player is
 // told why the next time they open the game. This marks the note as read.
+app.post('/api/tester/gift-ack', async (req, res) => {
+  const user = await verifyUser(bearer(req));
+  if (!user) return res.status(401).json({ error: 'unauthorized' });
+  if (dbEnabled) await supa.from('android_testers').update({ reward_seen_at: new Date().toISOString() })
+    .eq('user_id', user.id).is('reward_seen_at', null);
+  res.json({ ok: true });
+});
+
 app.post('/api/nick-notice/ack', async (req, res) => {
   const user = await verifyUser(bearer(req));
   if (!user) return res.status(401).json({ error: 'unauthorized' });
@@ -378,17 +392,17 @@ const TESTER_PUSH = {
 };
 // Play Console accepts only Google addresses here: on 26 Nov it turned down
 // every ya.ru, mail.ru, ukr.net, yahoo and hotmail one in the list.
-/* The thank-you to the testers who played the app for 14 days (Premium for a
+/* The thank-you to the testers who played the app (10+ days; Premium for a
    month, given by hand on 12 Dec 2026 as a 'tester:<id>' manual contract).
    Each gets one notification: the row is stamped before sending, so a second
    server or a restart cannot send it twice. */
 const TESTER_THANKS = {
-  ru: { title: '💎 Спасибо за тест WallRush!', body: 'Ты прошёл 14 дней в приложении — Premium на месяц уже на твоём аккаунте', url: '/' },
-  en: { title: '💎 Thanks for testing WallRush!', body: 'You played the app for 14 days — a month of Premium is now on your account', url: '/' },
-  es: { title: '💎 ¡Gracias por probar WallRush!', body: 'Jugaste 14 días en la app — ya tienes un mes de Premium en tu cuenta', url: '/' },
-  fr: { title: '💎 Merci d’avoir testé WallRush !', body: 'Tu as joué 14 jours dans l’app — un mois de Premium est sur ton compte', url: '/' },
-  tr: { title: '💎 WallRush’ı test ettiğin için teşekkürler!', body: 'Uygulamada 14 gün oynadın — bir aylık Premium hesabında', url: '/' },
-  fa: { title: '💎 ممنون که WallRush را تست کردی!', body: '۱۴ روز در اپ بازی کردی — یک ماه Premium روی حسابت فعال شد', url: '/' },
+  ru: { title: '💎 Спасибо за тест WallRush!', body: 'За тест приложения — Premium на месяц уже на твоём аккаунте', url: '/' },
+  en: { title: '💎 Thanks for testing WallRush!', body: 'For testing the app — a month of Premium is now on your account', url: '/' },
+  es: { title: '💎 ¡Gracias por probar WallRush!', body: 'Por probar la app — ya tienes un mes de Premium en tu cuenta', url: '/' },
+  fr: { title: '💎 Merci d’avoir testé WallRush !', body: 'Pour avoir testé l’app — un mois de Premium est sur ton compte', url: '/' },
+  tr: { title: '💎 WallRush’ı test ettiğin için teşekkürler!', body: 'Uygulamayı test ettiğin için — bir aylık Premium hesabında', url: '/' },
+  fa: { title: '💎 ممنون که WallRush را تست کردی!', body: 'برای تست اپ — یک ماه Premium روی حسابت فعال شد', url: '/' },
 };
 async function thankTesters() {
   if (!dbEnabled) return;

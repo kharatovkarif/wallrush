@@ -1,16 +1,16 @@
 // WallRush client app: screens, board UI, online play (WebSocket), AI mode, auth.
-import { initialState, applyMove, pawnMoves, canPlaceWall, goalRow, cloneState, wallBetween, N } from './engine.js?v=209';
-import { scheduleTick } from './sfx.js?v=209';
-import { aiMove } from './ai.js?v=209';
-import { makeT, LANGS, LANG_CODES, RTL, loadLang } from './i18n.js?v=209';
-import { rankOf, nextRank } from './ranks.js?v=209';
-import { flameClass, isMilestone, FLAMES, MILESTONES } from './streak.js?v=209';
-import { checkNick, nickOk, randomNick } from './nick.js?v=209';
+import { initialState, applyMove, pawnMoves, canPlaceWall, goalRow, cloneState, wallBetween, N } from './engine.js?v=210';
+import { scheduleTick } from './sfx.js?v=210';
+import { aiMove } from './ai.js?v=210';
+import { makeT, LANGS, LANG_CODES, RTL, loadLang } from './i18n.js?v=210';
+import { rankOf, nextRank } from './ranks.js?v=210';
+import { flameClass, isMilestone, FLAMES, MILESTONES } from './streak.js?v=210';
+import { checkNick, nickOk, randomNick } from './nick.js?v=210';
 import {
   embedded, initPortal, inPortal, portalAd, portalPlaying, portalHappy,
   portalLoaded, portalInviteCode, portalShowInvite, portalHideInvite, portalInstant,
   portalRoom, portalOnJoin, portalInviteLink, portalMuted, portalOnMute, portalUserName, portalLang,
-} from './portal.js?v=209';
+} from './portal.js?v=210';
 
 /* ================= state ================= */
 const $ = (id) => document.getElementById(id);
@@ -267,7 +267,7 @@ function getAiWorker() {
   if (aiWorker === false) return null;
   if (!aiWorker) {
     try {
-      aiWorker = new Worker('js/ai-worker.js?v=209', { type: 'module' });
+      aiWorker = new Worker('js/ai-worker.js?v=210', { type: 'module' });
       aiWorker.onmessage = (e) => {
         const cb = aiPending.get(e.data.id);
         aiPending.delete(e.data.id);
@@ -2666,7 +2666,7 @@ $('rp-clip').addEventListener('click', async () => {
   playReplay(false);                       // one thing on the screen at a time
   clipLabel(t('clip_making').replace('%n', '0'), { busy: true });
   try {
-    const { makeClip } = await import('./clip.js?v=209');
+    const { makeClip } = await import('./clip.js?v=210');
     const last = game.history[game.history.length - 1];
     const winner = last?.winner ?? game.state?.winner ?? null;
     const quad = isQuad();
@@ -3546,11 +3546,25 @@ async function afterLogin() {
   }
   updateProfileUI();
   showNickNotice();
+  showTesterGift();
   // re-identify on the game server with the account nick
   await sendHello();
   loadFriends();
   watchForPremium();   // back from a payment page, signed in again
 }
+
+// A tester's month of Premium: one window, once, then the server forgets it.
+function showTesterGift() {
+  const g = profile?.tester_gift;
+  if (!g) return;
+  const until = g.until ? new Date(g.until).toLocaleDateString(lang === 'ru' ? 'ru-RU' : undefined, { day: 'numeric', month: 'long' }) : '';
+  $('gift-text').textContent = t('gift_body').replace('%d', until);
+  $('overlay-gift').hidden = false;
+  vibrate([30, 50, 30, 50, 60]);
+  profile.tester_gift = null;
+  authHeaders().then(h => fetch('/api/tester/gift-ack', { method: 'POST', headers: h })).catch(() => {});
+}
+$('btn-gift-close').addEventListener('click', () => { $('overlay-gift').hidden = true; });
 
 // A nickname that broke the rules was replaced by hand. The player is told
 // once, in their own language, and the note is cleared as soon as they read it.
