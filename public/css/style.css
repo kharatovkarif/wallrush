@@ -131,7 +131,7 @@ html.embedded .hta { display: none !important; }
    prompts. Everything of that kind is simply not shown there; the game
    itself, rooms by code, friends and the leaderboard all stay. */
 html.yandex #install-banner, html.yandex #signin-banner, html.yandex #premium-pill,
-html.yandex #tester-banner, html.yandex #overlay-tester, html.yandex #overlay-premium,
+html.yandex #tester-banner, html.yandex #overlay-premium,
 html.yandex #overlay-push, html.yandex #premium-card, html.yandex #auth-buttons,
 html.yandex #auth-form, html.yandex #logged-box, html.yandex #guest-hint,
 html.yandex #install-row, html.yandex #push-row, html.yandex #push-blocked-note,
@@ -1788,14 +1788,78 @@ html[data-pt="gem"] #board .pawn::before, .pt-gem i::before {
 .pm-buy { padding: 11px 14px; }
 .pm-buy b { font-size: 17px; }
 
-/* Closed test of the Google Play app: same banner, green, so it is not read
-   as the tournament again. */
-.tester-banner { background: linear-gradient(120deg, #0f9d58, #1a73e8 60%, #7b3df0); box-shadow: var(--shadow), 0 6px 22px rgba(26, 115, 232, .35); }
-.ts-input {
-  width: 100%; box-sizing: border-box; margin: 6px 0 10px; padding: 13px 14px;
-  border-radius: 12px; border: 1px solid var(--line, rgba(255,255,255,.18));
-  background: rgba(255,255,255,.06); color: inherit; font: inherit; font-size: 16px;
+/* WallRush in Google Play: an App Store style download card.
+   Glass on a slowly drifting glow in Play colours; the icon fills a ring like
+   an iPhone download, a tick pops, the icon bounces, and it starts again. */
+.play-banner {
+  position: relative; overflow: hidden; isolation: isolate;
+  display: flex; align-items: center; gap: 13px; width: 100%; margin: 0 0 12px;
+  padding: 12px 12px 12px 12px; border: 0; border-radius: 22px; cursor: pointer;
+  font: inherit; text-align: start; color: #fff; background: #0c1224;
+  box-shadow: 0 10px 30px rgba(12, 18, 36, .35), inset 0 0 0 1px rgba(255,255,255,.08);
+  transition: transform .35s cubic-bezier(.2, .9, .3, 1.3);
+  animation: pbIn .7s cubic-bezier(.2, .9, .3, 1.2) both;
 }
-.ts-note { margin: 8px 0; }
-.ts-open { margin-top: 8px; text-align: center; }
-.tester-banner.ready { background: linear-gradient(120deg, #0f9d58, #12b76a 55%, #1a73e8); }
+.play-banner:active { transform: scale(.965); transition-duration: .12s; }
+@keyframes pbIn { from { opacity: 0; transform: translateY(14px) scale(.96); } to { opacity: 1; transform: none; } }
+.pb-glow { position: absolute; inset: -40%; z-index: -1; filter: blur(26px); opacity: .9; }
+.pb-glow i { position: absolute; width: 55%; height: 75%; border-radius: 50%; mix-blend-mode: screen; }
+.pb-glow i:nth-child(1) { background: #00d26a; left: 5%;  top: 10%; animation: pbDrift1 9s ease-in-out infinite; }
+.pb-glow i:nth-child(2) { background: #2f7bff; left: 40%; top: 25%; animation: pbDrift2 11s ease-in-out infinite; }
+.pb-glow i:nth-child(3) { background: #ffcc00; left: 62%; top: 0;   width: 35%; height: 50%; opacity: .55; animation: pbDrift3 13s ease-in-out infinite; }
+.pb-glow i:nth-child(4) { background: #ff3d5a; left: 20%; top: 55%; width: 35%; height: 50%; opacity: .45; animation: pbDrift1 12s ease-in-out infinite reverse; }
+@keyframes pbDrift1 { 0%,100% { transform: translate(0,0) scale(1); } 50% { transform: translate(18%, 12%) scale(1.15); } }
+@keyframes pbDrift2 { 0%,100% { transform: translate(0,0) scale(1.1); } 50% { transform: translate(-20%, -10%) scale(.9); } }
+@keyframes pbDrift3 { 0%,100% { transform: translate(0,0); } 50% { transform: translate(-30%, 25%); } }
+.play-banner::before { /* frosted glass over the glow */
+  content: ''; position: absolute; inset: 0; z-index: -1;
+  background: linear-gradient(180deg, rgba(12,18,36,.35), rgba(12,18,36,.6));
+  backdrop-filter: saturate(160%); -webkit-backdrop-filter: saturate(160%);
+}
+.play-banner::after { /* the sweep of light */
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(105deg, transparent 35%, rgba(255,255,255,.28) 50%, transparent 65%);
+  transform: translateX(-120%); animation: pbSweep 5s cubic-bezier(.4, 0, .2, 1) infinite 1.2s;
+}
+@keyframes pbSweep { 0%, 62% { transform: translateX(-120%); } 100% { transform: translateX(120%); } }
+.pb-icon { position: relative; flex: 0 0 64px; width: 64px; height: 64px; display: grid; place-items: center; }
+.pb-icon img {
+  width: 52px; height: 52px; border-radius: 13px; display: block;
+  box-shadow: 0 6px 16px rgba(0,0,0,.35);
+  animation: pbIcon 4s cubic-bezier(.3, 1.4, .4, 1) infinite;
+}
+@keyframes pbIcon { 0%, 70% { transform: scale(.86); filter: saturate(.6) brightness(.85); } 78% { transform: scale(1.08); filter: none; } 86%, 100% { transform: scale(1); filter: none; } }
+.pb-ring { position: absolute; inset: 0; transform: rotate(-90deg); }
+.pb-ring circle {
+  fill: none; stroke: #fff; stroke-width: 3.2; stroke-linecap: round;
+  stroke-dasharray: 182.2; stroke-dashoffset: 182.2;
+  animation: pbRing 4s cubic-bezier(.45, 0, .2, 1) infinite;
+}
+@keyframes pbRing { 0% { stroke-dashoffset: 182.2; opacity: 1; } 68% { stroke-dashoffset: 0; opacity: 1; } 76%, 100% { stroke-dashoffset: 0; opacity: 0; } }
+.pb-tick {
+  position: absolute; right: -2px; bottom: -2px; width: 22px; height: 22px; border-radius: 50%;
+  display: grid; place-items: center; font-size: 13px; font-weight: 900; color: #fff;
+  background: #00c26a; box-shadow: 0 0 0 2.5px #0c1224, 0 3px 8px rgba(0,0,0,.35);
+  animation: pbTick 4s cubic-bezier(.3, 1.6, .5, 1) infinite;
+}
+@keyframes pbTick { 0%, 72% { transform: scale(0); } 82% { transform: scale(1.25); } 90%, 96% { transform: scale(1); } 100% { transform: scale(0); } }
+.pb-mid { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.pb-store { font-size: 10.5px; font-weight: 800; letter-spacing: .6px; text-transform: uppercase; opacity: .75; }
+.pb-mid b {
+  font-size: 15.5px; font-weight: 800; line-height: 1.2; letter-spacing: -.2px;
+  background: linear-gradient(90deg, #fff 0%, #fff 40%, #b9ffd9 50%, #fff 60%, #fff 100%);
+  background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
+  animation: pbText 5s linear infinite;
+}
+@keyframes pbText { from { background-position: 100% 0; } to { background-position: -150% 0; } }
+.pb-mid small { font-size: 12px; font-weight: 600; opacity: .8; }
+.pb-get {
+  flex: 0 0 auto; padding: 8px 14px; border-radius: 999px; font-size: 13.5px; font-weight: 800;
+  color: #0c1224; background: #fff; box-shadow: 0 4px 14px rgba(255,255,255,.25);
+  animation: pbGet 4s ease-in-out infinite;
+}
+@keyframes pbGet { 0%, 74% { transform: scale(1); } 82% { transform: scale(1.1); } 90%, 100% { transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) {
+  .play-banner, .play-banner::after, .pb-glow i, .pb-icon img, .pb-ring circle, .pb-tick, .pb-mid b, .pb-get { animation: none; }
+  .pb-ring { display: none; } .pb-tick { transform: scale(1); }
+}

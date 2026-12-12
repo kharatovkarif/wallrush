@@ -83,7 +83,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <!-- Opens the connection to the ad host early. Costs one handshake and no
        download, and takes that handshake off the wait once Support is tapped. -->
-  <link rel="stylesheet" href="css/style.css?v=208">
+  <link rel="stylesheet" href="css/style.css?v=209">
   <!-- Are we inside somebody else's page? Every game portal forbids running
        your own ads inside theirs, and the ad scripts below start the moment
        the parser reaches them — long before any module could stop one. So the
@@ -175,13 +175,23 @@
         <span class="tn-go">›</span>
       </button>
 
-      <!-- Closed test of the Google Play app (from 26 Nov 2026): Android
-           players in the browser are asked to join. Takes the tournament
-           banner's place on Android, and the ad's place in the menu. -->
-      <button class="tn-banner tester-banner" id="tester-banner" hidden>
-        <span class="tn-cup">📱</span>
-        <span class="tn-mid"><b data-i18n="tester_b1"></b><small data-i18n="tester_b2"></small></span>
-        <span class="tn-go">›</span>
+      <!-- WallRush in Google Play: Android players in the browser get a link
+           to the app, drawn like an App Store download: the icon fills a ring,
+           a tick pops, the card glows in Play colours. Takes the tournament
+           banner's place on Android. -->
+      <button class="play-banner" id="tester-banner" hidden>
+        <span class="pb-glow" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <span class="pb-icon" aria-hidden="true">
+          <img src="icons/icon-192.png?v=209" alt="" width="52" height="52">
+          <svg class="pb-ring" viewBox="0 0 64 64"><circle cx="32" cy="32" r="29"/></svg>
+          <span class="pb-tick">✓</span>
+        </span>
+        <span class="pb-mid">
+          <span class="pb-store">▶ Google Play</span>
+          <b data-i18n="play_b1"></b>
+          <small data-i18n="play_b2"></small>
+        </span>
+        <span class="pb-get" data-i18n="play_get"></span>
       </button>
 
       <!-- The task of the day. A strip, not a window: it is a reason to come
@@ -708,30 +718,6 @@
       </div>
     </div>
 
-    <div class="overlay" id="overlay-tester" hidden>
-      <div class="modal pm-modal">
-        <button class="pl-close" id="ts-close" aria-label="close">✕</button>
-        <div class="pm-crown">📱</div>
-        <h2 data-i18n="tester_title"></h2>
-        <p class="tn-lead" data-i18n="tester_lead"></p>
-        <ul class="pm-list tn-rules">
-          <li><span>1️⃣</span><span data-i18n="tester_s1"></span></li>
-          <li><span>2️⃣</span><span data-i18n="tester_s2"></span></li>
-          <li><span>3️⃣</span><span data-i18n="tester_s3"></span></li>
-        </ul>
-        <div id="ts-form" hidden>
-          <input class="ts-input" id="ts-email" type="email" autocomplete="email" inputmode="email" maxlength="120">
-          <button class="btn-big tn-buy" id="ts-send" data-i18n="tester_send"></button>
-        </div>
-        <div id="ts-guest" hidden>
-          <p class="hint" data-i18n="tester_need_acc"></p>
-          <button class="btn-big tn-buy" id="ts-signin" data-i18n="tester_signin"></button>
-        </div>
-        <p class="hint ts-note" id="ts-note" hidden></p>
-        <a class="btn-big btn-ghost ts-open" id="ts-open" hidden href="https://play.google.com/apps/testing/online.wallrush.twa" target="_blank" rel="noopener" data-i18n="tester_open"></a>
-      </div>
-    </div>
-
     <div class="overlay" id="overlay-premium" hidden>
       <div class="modal pm-modal">
         <button class="pl-close" id="pm-close" aria-label="close">✕</button>
@@ -1228,7 +1214,7 @@
     <div id="toast" hidden></div>
   </div>
 
-  <script src="vendor/supabase.js?v=208" defer></script>
-  <script type="module" src="js/app.js?v=208"></script>
+  <script src="vendor/supabase.js?v=209" defer></script>
+  <script type="module" src="js/app.js?v=209"></script>
 </body>
 </html>
