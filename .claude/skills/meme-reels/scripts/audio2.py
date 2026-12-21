@@ -9,8 +9,10 @@ bed = np.zeros((n, 2)); fx = np.zeros((n, 2))
 loop = load('beatloop'); L = len(loop)
 for i in range(0, n, L):
     j = min(n, i + L); bed[i:j] += loop[:j - i]
-lib = {k: load(k) for k in ['impact', 'ooh', 'riser', 'trombone', 'win', 'crowd', 'whoosh', 'horn']}
-gain = {'impact': 1.0, 'ooh': .8, 'riser': .9, 'trombone': 1.0, 'win': 1.0, 'crowd': .8, 'whoosh': .7, 'horn': .8}
+lib = {k: load(k) for k in ['impact', 'ooh', 'riser', 'trombone', 'win', 'crowd', 'whoosh', 'horn', 'move']}
+# owner's rule (21.12.2026): EVERY move has its own sound — a pawn step and a wall alike
+lib['wall'] = lib['impact'][: int(.35 * SR)]
+gain = {'move': .9, 'wall': .55, 'impact': 1.0, 'ooh': .8, 'riser': .9, 'trombone': 1.0, 'win': 1.0, 'crowd': .8, 'whoosh': .7, 'horn': .8}
 alias = {'boom': 'impact', 'fail': 'trombone', 'pop': 'whoosh'}
 for e in E['ev']:
     k = alias.get(e['k'], e['k'])

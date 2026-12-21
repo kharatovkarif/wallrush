@@ -24,6 +24,7 @@ an example config).
 - **Sound inside the file**: the beat loop + effects from `sfx/` (the owner said
   the old sound was right; a synthesized beat was rejected). Moves land on the
   beat: one move = 484.5 ms. Loudness −14 LUFS.
+- **Every move has its own sound** (owner, 21.12.2026): each pawn step plays `sfx/move.wav`, each wall plays a short wall hit — 100 steps + 10 walls = 110 sounds, none silent. `viral.mjs` emits a `move`/`wall` event per ply and `audio2.py` plays them; never drop them.
 - No copyrighted music in the file (e.g. QKThr / Aphex Twin): the owner adds
   trending tracks in Instagram himself.
 
