@@ -15,6 +15,7 @@ import {
 import { taskForDay, matchProgress } from '../public/js/daily.js';
 import { initBots, fakeOnline, notifyUserWaiting, fillQuadRoom, noteBotGame } from './bots.js';
 import crypto from 'crypto';
+import { cupWinLater } from './cup.js';
 
 const BANK_MS = 300_000;      // 5:00 per player per game
 let MOVE_MS = 30_000;         // max per move
@@ -649,6 +650,7 @@ function awardQuadPoints(room, winnerIdx) {
   w.points = (w.points || 0) + dw;
   deltas[winnerIdx] = dw;
   persistPoints(w, dw, 'win');
+  cupWinLater(room, w);   // the countries tournament (server/cup.js)
   for (let i = 0; i < n; i++) {
     if (i === winnerIdx) continue;
     const pl = room.players[i];
@@ -684,6 +686,7 @@ function awardPoints(room, w, l) {
   deltas[room.players.indexOf(l)] = l.points - lp;  // report what was really lost
   persistPoints(w, deltas[room.players.indexOf(w)], 'win');
   persistPoints(l, deltas[room.players.indexOf(l)], 'loss');
+  cupWinLater(room, w);   // the countries tournament (server/cup.js)
   return deltas;
 }
 

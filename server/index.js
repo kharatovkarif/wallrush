@@ -9,6 +9,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer } from 'ws';
 import { tourneyInfo, tourneyBoard, myTourney, awardTourney } from './tourney.js';
+import { cupView, cupJoin } from './cup.js';
 import { attachWs, realOnline, onlineUserIds, roomStats, endingStats, startDraining, isDraining } from './rooms.js';
 import { fakeOnline, botStatus } from './bots.js';
 import { RANKS } from '../public/js/ranks.js';
@@ -133,6 +134,22 @@ app.post('/api/adstat', async (req, res) => {
     if (!n || !AD_SLOTS.has(slot) || !AD_EVENTS.has(ev)) continue;
     supa.rpc('ad_stat', { d: day, s: slot, e: ev, k: n }).then(() => {}, () => {});
   }
+});
+
+/* The countries tournament (server/cup.js): the tables and my own line, and
+   joining a country once per season. Only an account can join. */
+app.get('/api/cup', async (req, res) => {
+  const user = await verifyUser(bearer(req)).catch(() => null);
+  res.set('Cache-Control', 'no-store');
+  res.json(await cupView(user?.id || null));
+});
+app.post('/api/cup/join', async (req, res) => {
+  const user = await verifyUser(bearer(req));
+  if (!user) return res.status(401).json({ error: 'unauthorized' });
+  const prof = await getProfile(user.id);
+  if (!prof) return res.status(400).json({ error: 'no_profile' });
+  const out = await cupJoin(user.id, req.body?.country, prof.nick);
+  res.status(out.error ? 400 : 200).json(out);
 });
 
 app.get('/api/leaderboard', async (req, res) => {
@@ -2403,6 +2420,18 @@ ${waiting.length ? `<p class="sect">Почты всех, кто ждёт (ско
         <div class="ar-line"><a href="/admin?key=${ADMIN_KEY}&flag=${encodeURIComponent(x.who)}&on=${off ? '0' : '1'}">${off ? '↩︎ вернуть в рейтинг' : '🚫 убрать из рейтинга'}</a></div>
       </div>`;
     };
+    /* Second list (owner, 21 Dec 2026): high in the table on a win rate no
+       real person keeps up. Our bots are beatable, so a script — or someone
+       farming bots on purpose — wins 9 games in 10 for thousands of games.
+       Shown to the owner, never acted on automatically. */
+    const { data: tops } = await supa.from('profiles').select('id, nick, points, wins, losses')
+      .not('flagged', 'is', true).order('points', { ascending: false }).limit(300);
+    const winners = (tops || []).filter(p => (p.wins + p.losses) >= 800 && p.wins / (p.wins + p.losses) >= 0.88).slice(0, 40);
+    const wrow = (p) => `<div class="adreq">
+        <div class="ar-top"><b>${esc(p.nick)}</b><span class="ar-price">${Math.round(100 * p.wins / (p.wins + p.losses))}% <small>побед</small></span></div>
+        <div class="ar-line">Партий: <b>${num(p.wins + p.losses)}</b> · очков <b>${num(p.points)}</b></div>
+        <div class="ar-line"><a href="/admin?key=${ADMIN_KEY}&flag=${encodeURIComponent('u:' + p.id)}&on=1">🚫 убрать из рейтинга</a></div>
+      </div>`;
     const ends = endingStats();
     const END_RU = { goal: 'дошёл до цели', resign: 'сдался', opponent_left: 'вышел или пропала связь', timeout: 'кончилось время', move_timeout: 'не сделал ход за 30 сек', quad_goal: 'на четверых: дошёл до цели', quad_last_standing: 'на четверых: остался один' };
     const endRows = (o) => {
@@ -2418,6 +2447,9 @@ ${waiting.length ? `<p class="sect">Почты всех, кто ждёт (ско
 <p class="sect">🤖 Играют больше, чем может человек — за 7 дней</p>
 <p class="note" style="margin:0 0 10px">Обычный игрок — 6 партий в день, 99 из 100 — меньше ста. Здесь те, у кого было 150 и больше за день. «Убрать из рейтинга» скрывает из обеих таблиц и останавливает очки; ничего не удаляется, вернуть можно той же кнопкой.</p>
 ${sus.map(row).join('') || '<p class="note">Никого.</p>'}
+<p class="sect" style="margin-top:22px">🎯 Слишком много побед — 800+ партий и 88%+ побед</p>
+<p class="note" style="margin:0 0 10px">Живой игрок так долго так часто не выигрывает. Чаще всего это программа или человек, который нарочно играет только с лёгкими ботами. Проверьте и решите сами: «убрать из рейтинга» прячет игрока из всех таблиц и из турнира стран, и дальше он играет только с ботами. Вернуть можно в любой момент.</p>
+${winners.map(wrow).join('') || '<p class="note">Никого.</p>'}
 <p class="sect" style="margin-top:22px">🏁 Чем кончаются партии — с последнего запуска сервера</p>
 <div class="adreq"><div class="ar-top"><b>Человек против человека</b></div>${endRows(ends.human)}</div>
 <div class="adreq"><div class="ar-top"><b>С ботом за столом</b></div>${endRows(ends.bot)}</div>`;

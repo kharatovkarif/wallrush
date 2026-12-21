@@ -22,6 +22,7 @@
 
 import * as realDb from './db.js';
 import { TOURNEY, tourneyLive } from './tourney.js';
+import { flushCup } from './cup.js';
 
 /* The database this queue writes to. A seam, in the same spirit as the clock's:
    the suite cannot reach Frankfurt, and what needs proving here — that nothing
@@ -103,6 +104,7 @@ export async function flushWrites() {
     // which a bulk insert cannot do. Coalescing above is what makes this small.
     for (const r of d) await db.supa.rpc('day_points', r);
     for (const r of tw) await db.supa.rpc('tourney_win', r);
+    await flushCup();
     lastError = '';
   } catch (e) {
     lastError = e.message || String(e);

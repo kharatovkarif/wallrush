@@ -1870,3 +1870,19 @@ html[data-pt="gem"] #board .pawn::before, .pt-gem i::before {
 .gift-gem { font-size: 64px; line-height: 1; margin-bottom: 8px; filter: drop-shadow(0 6px 16px rgba(47, 109, 246, .5)); animation: giftGem 2.4s ease-in-out infinite; }
 @keyframes giftGem { 0%, 100% { transform: translateY(0) rotate(-6deg) scale(1); } 50% { transform: translateY(-8px) rotate(6deg) scale(1.08); } }
 @media (prefers-reduced-motion: reduce) { .gift-modal, .gift-gem { animation: none; } }
+
+/* The countries tournament (21 Dec 2026) */
+.cup-banner { background: linear-gradient(120deg, #0ea5e9, #2f6df6 55%, #7b3df0); }
+.cup-card { background: var(--card); border-radius: 18px; padding: 16px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 10px; }
+.cup-card p { margin: 0; }
+.cup-head b { display: block; font-size: 18px; }
+.cup-head small { color: var(--muted); font-weight: 600; }
+.cup-select { width: 100%; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line, rgba(127,127,127,.3)); background: var(--bg, transparent); color: inherit; font: inherit; font-size: 16px; }
+.cup-mine { display: flex; align-items: center; gap: 12px; }
+.cup-mine b { display: block; font-size: 16px; }
+.cup-mine small { color: var(--muted); font-weight: 600; }
+.cup-flag { font-size: 30px; line-height: 1; width: 38px; text-align: center; flex: none; }
+.cup-sect { margin: 14px 4px 0; font-weight: 800; color: var(--muted); font-size: 13px; text-transform: none; }
+.cup-rules { text-align: center; margin: 10px 8px 0; }
+.lb-tabs { flex-wrap: wrap; }
+html.yandex #cup-banner, html.yandex .lb-tabs button[data-scope=cup] { display: none !important; }

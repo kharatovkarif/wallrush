@@ -1,16 +1,16 @@
 // WallRush client app: screens, board UI, online play (WebSocket), AI mode, auth.
-import { initialState, applyMove, pawnMoves, canPlaceWall, goalRow, cloneState, wallBetween, N } from './engine.js?v=211';
-import { scheduleTick } from './sfx.js?v=211';
-import { aiMove } from './ai.js?v=211';
-import { makeT, LANGS, LANG_CODES, RTL, loadLang } from './i18n.js?v=211';
-import { rankOf, nextRank } from './ranks.js?v=211';
-import { flameClass, isMilestone, FLAMES, MILESTONES } from './streak.js?v=211';
-import { checkNick, nickOk, randomNick } from './nick.js?v=211';
+import { initialState, applyMove, pawnMoves, canPlaceWall, goalRow, cloneState, wallBetween, N } from './engine.js?v=212';
+import { scheduleTick } from './sfx.js?v=212';
+import { aiMove } from './ai.js?v=212';
+import { makeT, LANGS, LANG_CODES, RTL, loadLang } from './i18n.js?v=212';
+import { rankOf, nextRank } from './ranks.js?v=212';
+import { flameClass, isMilestone, FLAMES, MILESTONES } from './streak.js?v=212';
+import { checkNick, nickOk, randomNick } from './nick.js?v=212';
 import {
   embedded, initPortal, inPortal, portalAd, portalPlaying, portalHappy,
   portalLoaded, portalInviteCode, portalShowInvite, portalHideInvite, portalInstant,
   portalRoom, portalOnJoin, portalInviteLink, portalMuted, portalOnMute, portalUserName, portalLang,
-} from './portal.js?v=211';
+} from './portal.js?v=212';
 
 /* ================= state ================= */
 const $ = (id) => document.getElementById(id);
@@ -267,7 +267,7 @@ function getAiWorker() {
   if (aiWorker === false) return null;
   if (!aiWorker) {
     try {
-      aiWorker = new Worker('js/ai-worker.js?v=211', { type: 'module' });
+      aiWorker = new Worker('js/ai-worker.js?v=212', { type: 'module' });
       aiWorker.onmessage = (e) => {
         const cb = aiPending.get(e.data.id);
         aiPending.delete(e.data.id);
@@ -2666,7 +2666,7 @@ $('rp-clip').addEventListener('click', async () => {
   playReplay(false);                       // one thing on the screen at a time
   clipLabel(t('clip_making').replace('%n', '0'), { busy: true });
   try {
-    const { makeClip } = await import('./clip.js?v=211');
+    const { makeClip } = await import('./clip.js?v=212');
     const last = game.history[game.history.length - 1];
     const winner = last?.winner ?? game.state?.winner ?? null;
     const quad = isQuad();
@@ -2764,8 +2764,9 @@ function tnShown() { return !window.WR_TWA && Date.now() < TN.end + 3 * 86400_00
 let lbScope = 'today';
 try {
   const saved = localStorage.getItem('wr_lb_scope');
-  if (saved === 'all' || saved === 'today' || (saved === 'tourney' && tnShown())) lbScope = saved;
+  if (saved === 'all' || saved === 'today' || saved === 'cup' || (saved === 'tourney' && tnShown())) lbScope = saved;
   else if (tnLive()) lbScope = 'tourney';    // while it runs, the tournament is what opens first
+  else if (!window.WR_EMBED) lbScope = 'cup'; // the countries tournament opens first (21 Dec 2026); not in portals
 } catch {}
 
 // Each board is cached under its own key: yesterday's all-time list is still
@@ -2779,6 +2780,7 @@ async function loadLeaderboard() {
     b.classList.toggle('on', b.dataset.scope === scope));
   $('lb-tab-tn').hidden = !tnShown();
   $('lb-sub').textContent = t(scope === 'today' ? 'lb_today_sub' : scope === 'tourney' ? 'tn_sub' : 'leaderboard_sub');
+  if (scope === 'cup') { $('lb-sub').textContent = t('cup_sub'); return loadCup(); }
   try {
     // Says who is asking, so the answer can carry their own place on the list.
     // An account proves it with its token; a guest names the device its points
@@ -2816,6 +2818,122 @@ $('lb-tabs').addEventListener('click', (e) => {
   $('lb-list').innerHTML = '';
   loadLeaderboard();
 });
+
+/* ---------- the countries tournament (server/cup.js, 21 Dec 2026) ----------
+
+   A player with an account picks a country once per season and plays for it
+   until the season ends. Wins over people (not bots, not a friend by code, not
+   yourself) give points to the player and to the country; a country scores
+   the sum of its best 20. Drawn into the leaderboard's list, first tab. */
+const flagOf = (c) => /^[A-Z]{2}$/.test(c || '') ? String.fromCodePoint(...[...c].map(ch => 127397 + ch.charCodeAt(0))) : '🏳️';
+let regionNames = null;
+function countryName(c) {
+  try { regionNames = regionNames || new Intl.DisplayNames([lang, 'en'], { type: 'region' }); return regionNames.of(c) || c; } catch { return c; }
+}
+const CUP_CODES = 'AF AL DZ AD AO AG AR AM AU AT AZ BS BH BD BB BY BE BZ BJ BT BO BA BW BR BN BG BF BI KH CM CA CV CF TD CL CN CO KM CG CD CR CI HR CU CY CZ DK DJ DM DO EC EG SV GQ ER EE SZ ET FJ FI FR GA GM GE DE GH GR GD GT GN GW GY HT HN HK HU IS IN ID IR IQ IE IL IT JM JP JO KZ KE KI XK KW KG LA LV LB LS LR LY LI LT LU MO MG MW MY MV ML MT MH MR MU MX FM MD MC MN ME MA MZ MM NA NR NP NL NZ NI NE NG KP MK NO OM PK PW PS PA PG PY PE PH PL PT PR QA RO RU RW KN LC VC WS SM ST SA SN RS SC SL SG SK SI SB SO ZA KR SS ES LK SD SR SE CH SY TW TJ TZ TH TL TG TO TT TN TR TM TV UG UA AE GB US UY UZ VU VA VE VN YE ZM ZW'.split(' ');
+const TZ_COUNTRY = { 'Asia/Calcutta': 'IN', 'Asia/Kolkata': 'IN', 'Asia/Tehran': 'IR', 'Europe/Moscow': 'RU', 'Europe/Istanbul': 'TR', 'Asia/Dhaka': 'BD', 'Asia/Karachi': 'PK', 'Africa/Cairo': 'EG', 'America/Sao_Paulo': 'BR', 'Europe/Berlin': 'DE', 'Europe/London': 'GB', 'Europe/Paris': 'FR', 'Asia/Dushanbe': 'TJ', 'Asia/Tashkent': 'UZ', 'Asia/Almaty': 'KZ', 'Europe/Kiev': 'UA', 'Europe/Kyiv': 'UA', 'Africa/Lagos': 'NG', 'Asia/Manila': 'PH', 'Asia/Jakarta': 'ID' };
+function guessCountry() {
+  try { const z = Intl.DateTimeFormat().resolvedOptions().timeZone; if (TZ_COUNTRY[z]) return TZ_COUNTRY[z]; } catch {}
+  for (const l of navigator.languages || [navigator.language || '']) { const r = (l.split('-')[1] || '').toUpperCase(); if (CUP_CODES.includes(r)) return r; }
+  return '';
+}
+let cupData = null;
+let cupArmed = '';   // the country waiting for its second, confirming tap
+
+async function loadCup() {
+  const list = $('lb-list');
+  try {
+    const res = await fetch('/api/cup', { headers: await authHeaders() });
+    cupData = await res.json();
+    if (lbScope !== 'cup') return;
+    renderCup();
+  } catch {
+    if (lbScope === 'cup') list.innerHTML = `<div class="lb-empty">${t(navigator.onLine ? 'err_generic' : 'offline_bar')}</div>`;
+  }
+}
+
+function renderCup() {
+  const d = cupData; if (!d) return;
+  const list = $('lb-list');
+  const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  const end = new Date(d.season.end);
+  const days = Math.max(0, Math.ceil((d.season.end - Date.now()) / 86400_000));
+  const endTxt = end.toLocaleDateString(lang === 'ru' ? 'ru-RU' : undefined, { day: 'numeric', month: 'long' });
+  let meHtml = '';
+  if (!session) {
+    meHtml = `<p>${esc(t('cup_need_acc'))}</p><button class="btn-big" id="cup-signin">${esc(t('cup_signin'))}</button>`;
+  } else if (!d.me) {
+    const pick = cupArmed || guessCountry();
+    const opts = CUP_CODES.map(c => ({ c, n: countryName(c) })).sort((a, b) => a.n.localeCompare(b.n, lang))
+      .map(o => `<option value="${o.c}"${o.c === pick ? ' selected' : ''}>${flagOf(o.c)} ${esc(o.n)}</option>`).join('');
+    meHtml = `<p>${esc(t('cup_pick'))}</p>
+      <select id="cup-country" class="cup-select"><option value="">${esc(t('cup_choose'))}</option>${opts}</select>
+      <button class="btn-big tn-buy" id="cup-join"${pick ? '' : ' disabled'}>${esc(cupArmed ? t('cup_sure').replace('%c', flagOf(cupArmed) + ' ' + countryName(cupArmed)) : t('cup_join'))}</button>
+      <p class="hint">${esc(t('cup_lock'))}</p>`;
+  } else {
+    const m = d.me;
+    meHtml = `<div class="cup-mine"><span class="cup-flag">${flagOf(m.country)}</span><div><b>${esc(t('cup_you_for').replace('%c', countryName(m.country)))}</b>
+      <small>${esc(t('cup_me_line').replace('%p', m.points).replace('%r', m.rankInCountry).replace('%w', m.countryRank || '—'))}</small></div></div>`;
+  }
+  const rowsC = d.countries.map((c, i) => `<div class="lb-item cup-row${d.me && d.me.country === c.country ? ' lb-me' : ''}">
+      <div class="lb-rank">${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : '#' + (i + 1)}</div><div class="cup-flag">${flagOf(c.country)}</div>
+      <div class="lb-nick"><span class="lb-name">${esc(countryName(c.country))}</span><small class="lb-badge">${esc(t('cup_players').replace('%n', c.players))}</small></div>
+      <div class="lb-score"><b>${c.score}</b><small>${esc(t('cup_pts'))}</small></div></div>`).join('');
+  const rowsP = d.players.map((p, i) => `<div class="lb-item" data-nick="${esc(p.nick)}" role="button" tabindex="0">
+      <div class="lb-rank">${i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : '#' + (i + 1)}</div><div class="cup-flag">${flagOf(p.country)}</div>
+      <div class="lb-nick"><span class="lb-name">${esc(p.nick)}</span><small class="lb-badge">${esc(t('cup_wins').replace('%n', p.wins))}</small></div>
+      <div class="lb-score"><b>${p.points}</b><small>${esc(t('cup_pts'))}</small></div></div>`).join('');
+  list.innerHTML = `<div class="cup-card">
+      <div class="cup-head"><b>🌍 ${esc(t('cup_title').replace('%n', d.season.n))}</b><small>${esc(t('cup_until').replace('%d', endTxt).replace('%n', days))}</small></div>
+      ${meHtml}</div>
+    <p class="cup-sect">${esc(t('cup_countries'))}</p>
+    ${rowsC || `<div class="lb-empty">${esc(t('cup_empty'))}</div>`}
+    <p class="cup-sect">${esc(t('cup_best'))}</p>
+    ${rowsP || `<div class="lb-empty">${esc(t('cup_empty_p'))}</div>`}
+    <p class="hint cup-rules">${esc(t('cup_rules').replace('%a', d.rules.winDuel).replace('%b', d.rules.winQuad).replace('%c', d.rules.dayCap).replace('%t', d.rules.topN))}</p>`;
+}
+
+$('lb-list').addEventListener('change', (e) => {
+  if (e.target.id !== 'cup-country') return;
+  cupArmed = '';
+  const btn = $('cup-join'); btn.disabled = !e.target.value; btn.textContent = t('cup_join');
+});
+$('lb-list').addEventListener('click', async (e) => {
+  if (e.target.id === 'cup-signin') { show('screen-profile'); if (ensureAuthAvailable()) openAuthForm('register'); return; }
+  if (e.target.id !== 'cup-join') return;
+  const c = $('cup-country')?.value;
+  if (!c) return;
+  // two taps: the second one confirms, because the choice holds for the whole season
+  if (cupArmed !== c) { cupArmed = c; renderCup(); return; }
+  e.target.disabled = true;
+  try {
+    const res = await fetch('/api/cup/join', { method: 'POST', headers: { 'Content-Type': 'application/json', ...(await authHeaders()) }, body: JSON.stringify({ country: c }) });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) { toast(t('err_generic')); e.target.disabled = false; return; }
+    cupArmed = '';
+    toast(t('cup_joined').replace('%c', flagOf(out.country) + ' ' + countryName(out.country)));
+    loadCup(); renderCupBanner();
+  } catch { toast(t('err_generic')); e.target.disabled = false; }
+});
+
+// the home banner: invites to pick a country, or shows where mine stands
+async function renderCupBanner() {
+  const el = $('cup-banner'); if (!el || window.WR_EMBED) return;
+  try {
+    const d = cupData || await (await fetch('/api/cup', { headers: await authHeaders() })).json();
+    cupData = cupData || d;
+    const m = d.me;
+    el.querySelector('b').textContent = m ? t('cup_b1_me').replace('%c', flagOf(m.country) + ' ' + countryName(m.country)).replace('%w', m.countryRank || '—') : t('cup_b1');
+    el.querySelector('small').textContent = m ? t('cup_b2_me').replace('%p', m.points).replace('%r', m.rankInCountry) : t('cup_b2');
+    el.hidden = false;
+  } catch { /* no banner without data */ }
+}
+$('cup-banner')?.addEventListener('click', () => {
+  lbScope = 'cup';
+  try { localStorage.setItem('wr_lb_scope', 'cup'); } catch {}
+  show('screen-leaderboard');
+});
+setTimeout(renderCupBanner, 1500);
 
 /* ---------- the wins tournament (server/tourney.js) ----------
 
