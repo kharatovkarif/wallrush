@@ -186,7 +186,7 @@ Without an email address and password we cannot create an account. Everything el
 ## 5. Advertising on the website
 HilltopAds shows blocks in the menus. They load together with the website, unless you have Premium. AppLixir shows a video in the Support window; its program loads when you open that window.
 
-These networks receive your IP address, browser and device details and the page address. They may use cookies and similar technologies, choose ads by this data and pass it to their partners. They act under their own policies: hilltopads.com and applixir.com. We do not give them your email, nickname, account or game results, and we do not receive from them information about who you are.
+These networks receive your IP address, browser and device details and the page address. They may use cookies and similar technologies (listed in the annex at the end), choose ads by this data and pass it to their partners. They act under their own policies: hilltopads.com and applixir.com. We do not give them your email, nickname, account or game results, and we do not receive from them information about who you are.
 
 If you do not want this, block third-party cookies or ads in your browser, use the Android app, which has no advertising, or use Premium. The game works the same.
 
@@ -523,7 +523,7 @@ privacy: `Эта политика действует для сайта wallrush.
 ## 5. Реклама на сайте
 HilltopAds показывает блоки в меню. Они загружаются вместе с сайтом, если у вас нет Premium. AppLixir показывает видео в окне «Поддержать»; его программа загружается, когда вы открываете это окно.
 
-Эти сети получают IP-адрес, сведения о браузере и устройстве и адрес страницы. Они могут использовать cookie и похожие технологии, подбирать по этим данным рекламу и передавать их партнёрам. Они действуют по своим политикам: hilltopads.com и applixir.com. Мы не передаём им почту, ник, аккаунт и результаты игр и не получаем от них сведений о том, кто вы.
+Эти сети получают IP-адрес, сведения о браузере и устройстве и адрес страницы. Они могут использовать cookie и похожие технологии (список в приложении в конце), подбирать по этим данным рекламу и передавать их партнёрам. Они действуют по своим политикам: hilltopads.com и applixir.com. Мы не передаём им почту, ник, аккаунт и результаты игр и не получаем от них сведений о том, кто вы.
 
 Если вы этого не хотите, запретите в браузере сторонние cookie или рекламу, играйте в приложении для Android, где рекламы нет, или подключите Premium. Игра работает так же.
 
@@ -763,6 +763,13 @@ const UPDATED = {
   es: 'Versión del 22 de diciembre de 2026', fr: 'Version du 22 décembre 2026',
   tr: '22 Aralık 2026 sürümü', fa: 'نسخهٔ ۲۲ دسامبر ۲۰۲۶',
 };
+
+/* The cookie list is a page of its own (/cookies) and also the last part of
+   the policy, so the home screen does not need a separate link to it. */
+const annex = (title, intro, text) => '\n\n## ' + title + '\n' + intro + '\n\n'
+  + text.slice(text.indexOf('## 1.'), text.indexOf('## 7.')).replace(/^## \d+\. /gm, '## ').trim();
+EN.privacy += annex('Annex: cookies and browser storage', 'What WallRush keeps in your browser or in the Android app, and why.', EN.cookies);
+RU.privacy += annex('Приложение: cookie и хранилище браузера', 'Что WallRush хранит в вашем браузере или в приложении для Android и зачем.', RU.cookies);
 
 export const LEGAL = { en: EN, ru: RU };
 export const DATED = ['terms', 'privacy', 'cookies'];

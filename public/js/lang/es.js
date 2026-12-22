@@ -431,7 +431,6 @@ export default {
   legal_help: 'Ayuda',
   legal_terms: 'Condiciones',
   legal_privacy: 'Privacidad',
-  legal_cookies: 'Cookies',
   cookies_title: 'Cookies y almacenamiento',
   legal_agree: 'Al empezar a jugar aceptas las [t:Condiciones]. Sobre tus datos: [p:Política de privacidad].',
   data_export: 'Descargar mis datos',

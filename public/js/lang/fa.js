@@ -431,7 +431,6 @@ export default {
   legal_help: 'راهنما',
   legal_terms: 'شرایط',
   legal_privacy: 'حریم خصوصی',
-  legal_cookies: 'کوکی‌ها',
   cookies_title: 'کوکی‌ها و حافظهٔ مرورگر',
   legal_agree: 'با شروع بازی [t:شرایط استفاده] را می‌پذیری. دربارهٔ داده‌هایت: [p:سیاست حریم خصوصی].',
   data_export: 'دانلود داده‌های من',

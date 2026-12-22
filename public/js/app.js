@@ -1,16 +1,16 @@
 // WallRush client app: screens, board UI, online play (WebSocket), AI mode, auth.
-import { initialState, applyMove, pawnMoves, canPlaceWall, goalRow, cloneState, wallBetween, N } from './engine.js?v=213';
-import { scheduleTick } from './sfx.js?v=213';
-import { aiMove } from './ai.js?v=213';
-import { makeT, LANGS, LANG_CODES, RTL, loadLang } from './i18n.js?v=213';
-import { rankOf, nextRank } from './ranks.js?v=213';
-import { flameClass, isMilestone, FLAMES, MILESTONES } from './streak.js?v=213';
-import { checkNick, nickOk, randomNick } from './nick.js?v=213';
+import { initialState, applyMove, pawnMoves, canPlaceWall, goalRow, cloneState, wallBetween, N } from './engine.js?v=214';
+import { scheduleTick } from './sfx.js?v=214';
+import { aiMove } from './ai.js?v=214';
+import { makeT, LANGS, LANG_CODES, RTL, loadLang } from './i18n.js?v=214';
+import { rankOf, nextRank } from './ranks.js?v=214';
+import { flameClass, isMilestone, FLAMES, MILESTONES } from './streak.js?v=214';
+import { checkNick, nickOk, randomNick } from './nick.js?v=214';
 import {
   embedded, initPortal, inPortal, portalAd, portalPlaying, portalHappy,
   portalLoaded, portalInviteCode, portalShowInvite, portalHideInvite, portalInstant,
   portalRoom, portalOnJoin, portalInviteLink, portalMuted, portalOnMute, portalUserName, portalLang,
-} from './portal.js?v=213';
+} from './portal.js?v=214';
 
 /* ================= state ================= */
 const $ = (id) => document.getElementById(id);
@@ -267,7 +267,7 @@ function getAiWorker() {
   if (aiWorker === false) return null;
   if (!aiWorker) {
     try {
-      aiWorker = new Worker('js/ai-worker.js?v=213', { type: 'module' });
+      aiWorker = new Worker('js/ai-worker.js?v=214', { type: 'module' });
       aiWorker.onmessage = (e) => {
         const cb = aiPending.get(e.data.id);
         aiPending.delete(e.data.id);
@@ -359,7 +359,11 @@ function applyI18n() {
 function paintAgree() {
   for (const el of document.querySelectorAll('[data-agree]')) {
     el.textContent = '';
-    for (const part of t('legal_agree').split(/(\[[tp]:[^\]]+\])/)) {
+    let line = t('legal_agree');
+    // under the links on the home screen only the Terms half is needed: the
+    // policy is named right above it. Signing up shows the whole sentence.
+    if (el.dataset.agree === 'short') line = (/^.*?\[t:[^\]]+\][^.]*/.exec(line) || [line])[0];
+    for (const part of line.split(/(\[[tp]:[^\]]+\])/)) {
       const m = /^\[([tp]):([^\]]+)\]$/.exec(part);
       if (!m) { el.append(part); continue; }
       const a = document.createElement('a');
@@ -2684,7 +2688,7 @@ $('rp-clip').addEventListener('click', async () => {
   playReplay(false);                       // one thing on the screen at a time
   clipLabel(t('clip_making').replace('%n', '0'), { busy: true });
   try {
-    const { makeClip } = await import('./clip.js?v=213');
+    const { makeClip } = await import('./clip.js?v=214');
     const last = game.history[game.history.length - 1];
     const winner = last?.winner ?? game.state?.winner ?? null;
     const quad = isQuad();
@@ -4500,7 +4504,7 @@ async function openDoc(p) {   // rules | help | terms | privacy | cookies
   if (p === 'terms' || p === 'privacy' || p === 'cookies') {
     // long texts, so they are fetched only by somebody who opens them
     try {
-      const m = await import('./legal.js?v=213');
+      const m = await import('./legal.js?v=214');
       ({ text, lead } = m.legalDoc(p, lang));
       date = m.legalUpdated(lang);
     } catch { location.href = '/' + p; return; }

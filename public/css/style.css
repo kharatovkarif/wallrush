@@ -299,6 +299,7 @@ html[data-theme="dark"] .cr-opts button.on { background: rgba(47,109,246,.22); }
 /* legal footer links */
 .legal-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 7px; margin-top: 18px; }
 .legal-links a { color: var(--muted); font-size: 12px; cursor: pointer; }
+@media (max-width: 385px) { .legal-links { gap: 5px; } .legal-links a, .legal-links span { font-size: 11.5px; letter-spacing: -.1px; } }
 .legal-links a:active { color: var(--violet); }
 .legal-links span { color: var(--bezel); font-size: 12px; }
 .legal-agree { text-align: center; color: var(--muted); font-size: 12px; line-height: 1.45; margin: 8px 12px 0; }

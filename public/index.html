@@ -83,7 +83,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <!-- Opens the connection to the ad host early. Costs one handshake and no
        download, and takes that handshake off the wait once Support is tapped. -->
-  <link rel="stylesheet" href="css/style.css?v=213">
+  <link rel="stylesheet" href="css/style.css?v=214">
   <!-- Are we inside somebody else's page? Every game portal forbids running
        your own ads inside theirs, and the ad scripts below start the moment
        the parser reaches them — long before any module could stop one. So the
@@ -188,7 +188,7 @@
       <button class="play-banner" id="tester-banner" hidden>
         <span class="pb-glow" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
         <span class="pb-icon" aria-hidden="true">
-          <img src="icons/icon-192.png?v=213" alt="" width="52" height="52">
+          <img src="icons/icon-192.png?v=214" alt="" width="52" height="52">
           <svg class="pb-ring" viewBox="0 0 64 64"><circle cx="32" cy="32" r="29"/></svg>
           <span class="pb-tick">✓</span>
         </span>
@@ -272,10 +272,9 @@
           <a href="/rules" data-legal="rules" data-i18n="legal_rules">Rules</a><span>·</span>
           <a href="/help" data-legal="help" data-i18n="legal_help">Help</a><span>·</span>
           <a href="/terms" data-legal="terms" data-i18n="legal_terms">Terms</a><span>·</span>
-          <a href="/privacy" data-legal="privacy" data-i18n="legal_privacy">Privacy</a><span>·</span>
-          <a href="/cookies" data-legal="cookies" data-i18n="legal_cookies">Cookies</a>
+          <a href="/privacy" data-legal="privacy" data-i18n="legal_privacy">Privacy</a>
         </nav>
-        <p class="legal-agree" data-agree>By starting to play you accept the <a href="/terms" data-legal="terms">Terms</a>. About your data: <a href="/privacy" data-legal="privacy">Privacy Policy</a>.</p>
+        <p class="legal-agree" data-agree="short">By starting to play you accept the <a href="/terms" data-legal="terms">Terms</a></p>
       </div>
 
       <!-- A real paragraph, in the page from the moment it is served.
@@ -1264,7 +1263,7 @@
     <div id="toast" hidden></div>
   </div>
 
-  <script src="vendor/supabase.js?v=213" defer></script>
-  <script type="module" src="js/app.js?v=213"></script>
+  <script src="vendor/supabase.js?v=214" defer></script>
+  <script type="module" src="js/app.js?v=214"></script>
 </body>
 </html>

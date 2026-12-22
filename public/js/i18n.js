@@ -446,7 +446,6 @@ export const I18N = {
     legal_help: 'Помощь',
     legal_terms: 'Условия',
     legal_privacy: 'Конфиденциальность',
-    legal_cookies: 'Cookie',
     cookies_title: 'Cookie и хранилище браузера',
     legal_agree: 'Начиная играть, вы принимаете [t:Условия]. О ваших данных: [p:Политика конфиденциальности].',
     data_export: 'Скачать мои данные',
@@ -991,7 +990,6 @@ export const I18N = {
     legal_help: 'Help',
     legal_terms: 'Terms',
     legal_privacy: 'Privacy',
-    legal_cookies: 'Cookies',
     cookies_title: 'Cookies and browser storage',
     legal_agree: 'By starting to play you accept the [t:Terms]. About your data: [p:Privacy Policy].',
     data_export: 'Download my data',
@@ -1106,7 +1104,7 @@ export const LANGS = [
 export const LANG_CODES = LANGS.map((l) => l.code);
 export const RTL = new Set(['fa']);
 
-const V = '213';
+const V = '214';
 
 // Loads a translation file on demand. Safe to call repeatedly and safe to fail:
 // if the request never lands, makeT keeps falling back to English.

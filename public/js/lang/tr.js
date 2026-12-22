@@ -431,7 +431,6 @@ export default {
   legal_help: 'Yardım',
   legal_terms: 'Koşullar',
   legal_privacy: 'Gizlilik',
-  legal_cookies: 'Çerezler',
   cookies_title: 'Çerezler ve tarayıcı depolaması',
   legal_agree: 'Oynamaya başlayarak [t:Koşulları] kabul edersin. Verilerin hakkında: [p:Gizlilik Politikası].',
   data_export: 'Verilerimi indir',
