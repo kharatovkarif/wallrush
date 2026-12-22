@@ -11,6 +11,7 @@ const COL = [{ c: '#3d7bff', g: '#7aa6ff' }, { c: '#ff4560', g: '#ff8597' }, { c
 const N = 11, BS = 980, BX = (W - BS) / 2, BY = 470, CELL = BS / N;
 const icon = await loadImage(fs.readFileSync('icon.png'));
 const MEMES = {}; for (const st of cfg.steps) for (const r of [].concat(st.react || [])) if (r.f && !MEMES[r.f]) MEMES[r.f] = await loadImage(fs.readFileSync(`memes/${r.f}.jpg`));
+const cx = c => BX + (c + .5) * CELL, cy = r => BY + (r + .5) * CELL;
 // ---- timeline ----
 const BEAT = cfg.beat; const segs = []; const ev = []; let T = 0; const plyAt = {};
 const steps = cfg.steps;
@@ -24,15 +25,22 @@ for (const st of steps) {
   for (const r of [].concat(st.react || [])) ev.push({ t: T + (r.d || 0), k: 'pop' });
   T += hold;
 }
+for (const st of steps) if (st.react && st.react.length) {
+  const pts = (st.tags || []).map(t => { const q = S[st.ply].pawns[t.p]; return [cx(q.c), cy(q.r) - 30]; });
+  const free = (x, y) => pts.length ? Math.min(...pts.map(([a, b]) => Math.max(Math.abs(a - x), Math.abs(b - y)))) : 999;
+  const L = 300, R = W - 300, Tp = BY + 270, Bt = BY + 730;
+  if (st.react.length === 1) { const c = [[W/2, Tp], [W/2, Bt], [L, Tp], [R, Tp], [L, Bt], [R, Bt], [L, BY + 500], [R, BY + 500]].sort((p, q) => free(...q) - free(...p))[0]; st.react[0].x = c[0]; st.react[0].y = c[1]; }
+  else { const c = [[[L, Tp], [R, Bt]], [[R, Tp], [L, Bt]]].sort((p, q) => Math.min(...q.map(z => free(...z))) - Math.min(...p.map(z => free(...z))))[0]; st.react.forEach((r, i) => { r.x = c[i][0]; r.y = c[i][1]; }); }
+}
 const TOTAL = T + (cfg.tail || 0) + (cfg.end ? cfg.end.dur : 0);
 fs.writeFileSync(OUT.replace(/\.mp4$/, '.events.json'), JSON.stringify({ total: TOTAL, beat: BEAT, ev }));
 // ---- drawing helpers ----
 const cv = createCanvas(W, H), ctx = cv.getContext('2d');
 const ease = t => t < 0 ? 0 : t > 1 ? 1 : 1 - Math.pow(1 - t, 3);
-const cx = c => BX + (c + .5) * CELL, cy = r => BY + (r + .5) * CELL;
 function rr(x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath();}
-function text(t, x, y, size, color = '#fff', align = 'center', alpha = 1, stroke = .16) {
-  ctx.save(); ctx.globalAlpha = alpha; ctx.font = `${size}px B, E`; ctx.textAlign = align; ctx.textBaseline = 'middle';
+function text(t, x, y, size, color = '#fff', align = 'center', alpha = 1, stroke = .16, maxW = W - 80) {
+  ctx.save(); ctx.font = `${size}px B, E`; const tw = ctx.measureText(t).width; if (tw > maxW) size *= maxW / tw;
+  ctx.globalAlpha = alpha; ctx.font = `${size}px B, E`; ctx.textAlign = align; ctx.textBaseline = 'middle';
   ctx.lineWidth = size * stroke; ctx.strokeStyle = 'rgba(0,0,0,.85)'; ctx.lineJoin = 'round'; ctx.strokeText(t, x, y); ctx.fillStyle = color; ctx.fillText(t, x, y); ctx.restore(); }
 const owners = game.moves.filter(m => m.type === 'wall').map(m => m.p);
 function drawBoard(state, newWall) {
@@ -73,13 +81,8 @@ function frame(tm) {
   ctx.restore();
   // reactions (emoji sticker + label), board dimmed behind
   const live = []; for (const st of steps) for (const r of [].concat(st.react || [])) { const a = at(st, r.d || 0), b = at(st, st.hold || 0); if (tm >= a && tm < b) live.push({ r, a, b }); }
-  if (live.length) { const al = Math.min(1, ...live.map(L => Math.min((tm - L.a) / 150, (L.b - tm) / 150))); ctx.save(); ctx.globalAlpha = .45 * al; ctx.fillStyle = '#000'; ctx.fillRect(0, BY - 20, W, BS + 40); ctx.restore(); }
+  if (live.length) { const al = Math.min(1, Math.max(...live.map(L => Math.min((tm - L.a) / 150, (L.b - tm) / 150)))); ctx.save(); ctx.globalAlpha = .45 * al; ctx.fillStyle = '#000'; ctx.fillRect(0, BY - 20, W, BS + 40); ctx.restore(); }
   ctx.save(); ctx.translate(sx, sy);
-  // tags
-  for (const st of steps) for (const tg of st.tags || []) { const a = at(st, tg.d || 0), b = at(st, st.hold || 0); if (tm < a || tm >= b) continue;
-    const q = pos[tg.p]; const al = Math.min(1, (tm - a) / 200, (b - tm) / 200); const yy = q.y - q.l - CELL * .9;
-    ctx.save(); ctx.globalAlpha = al; ctx.font = '38px B, E'; const w = ctx.measureText(tg.text).width + 30; rr(q.x - w/2, yy - 28, w, 56, 28); ctx.fillStyle = COL[tg.p].c; ctx.fill(); ctx.restore();
-    text(tg.text, q.x, yy, 38, '#fff', 'center', al, .1); }
   ctx.restore();
 
   for (const { r, a, b } of live) {
@@ -91,8 +94,15 @@ function frame(tm) {
       ctx.save(); rr(-w/2, -hh/2, w, hh, 14); ctx.clip(); ctx.drawImage(img, -w/2, -hh/2, w, hh); ctx.restore(); }
     else { ctx.shadowColor = 'rgba(0,0,0,.6)'; ctx.shadowBlur = 40; rr(-w/2, -w/2, w, w, 46); ctx.fillStyle = '#fff'; ctx.fill(); ctx.shadowBlur = 0;
       ctx.font = `${Math.round(w * .62)}px E`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(r.e, 0, w * .04); }
-    if (r.label) text(r.label, 0, -hh/2 - 50, 50, '#fff', 'center', 1, .18);
+    if (r.label) text(r.label, 0, -hh/2 - 50, 50, '#fff', 'center', 1, .18, 2 * Math.min(x, W - x) - 30);
     ctx.restore(); }
+  ctx.save(); ctx.translate(sx, sy);
+  // tags
+  for (const st of steps) for (const tg of st.tags || []) { const a = at(st, tg.d || 0), b = at(st, st.hold || 0); if (tm < a || tm >= b) continue;
+    const q0 = pos[tg.p]; drawPawn(tg.p, q0.x, q0.y, q0.l); const q = { ...q0, x: Math.max(110, Math.min(W - 110, q0.x)) }; const al = Math.min(1, (tm - a) / 200, (b - tm) / 200); const yy = q.y - q.l - CELL * .9;
+    ctx.save(); ctx.globalAlpha = al; ctx.font = '38px B, E'; const w = ctx.measureText(tg.text).width + 30; rr(q.x - w/2, yy - 28, w, 56, 28); ctx.fillStyle = COL[tg.p].c; ctx.fill(); ctx.restore();
+    text(tg.text, q.x, yy, 38, '#fff', 'center', al, .1); }
+  ctx.restore();
   // caption under the board
   for (const st of steps) if (st.cap) { const a = at(st, 0), b = at(st, st.hold || 0); if (tm < a || tm >= b) continue; const age = tm - a, left = b - tm;
     const sc = age < 120 ? .5 + .65 * (age / 120) : age < 220 ? 1.15 - .15 * ((age - 120) / 100) : 1; const al = left < 150 ? left / 150 : 1;
@@ -101,7 +111,7 @@ function frame(tm) {
   text(cfg.title[0], W/2, 150, 50, '#fff'); text(cfg.title[1], W/2, 228, 66, '#fff');
   text('wallrush.online', W/2, 312, 30, 'rgba(255,255,255,.8)', 'center', 1, .1);
   // footer
-  ctx.save(); ctx.globalAlpha = .9; ctx.drawImage(icon, W/2 - 320, BY + BS + 160, 70, 70); ctx.restore();
+  ctx.save(); ctx.globalAlpha = .9; ctx.drawImage(icon, W/2 - 340, BY + BS + 160, 70, 70); ctx.restore();
   text('WallRush on Google Play', W/2 + 40, BY + BS + 195, 42, '#fff', 'center', .9, .12);
   // end card
   if (cfg.end && tm >= TOTAL - cfg.end.dur) { const k = Math.min(1, (tm - (TOTAL - cfg.end.dur)) / 300); ctx.save(); ctx.globalAlpha = .88 * k; ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H); ctx.restore();
@@ -110,5 +120,6 @@ function frame(tm) {
 if (PREVIEW) { for (const t of PREVIEW.split(',').map(Number)) { frame(t); fs.writeFileSync(`vp_${t}.png`, cv.toBuffer('image/png')); } console.log('total', TOTAL); process.exit(0); }
 const ff = spawn('ffmpeg', ['-y','-loglevel','error','-f','rawvideo','-pix_fmt','rgba','-s',`${W}x${H}`,'-r',`${FPS}`,'-i','-','-c:v','libx264','-preset','medium','-crf','19','-pix_fmt','yuv420p',OUT]);
 const nF = Math.ceil(TOTAL / 1000 * FPS);
-for (let f = 0; f < nF; f++) { frame(f * 1000 / FPS); const buf = Buffer.from(cv.data().buffer); if (!ff.stdin.write(buf)) await new Promise(r => ff.stdin.once('drain', r)); }
+const [pi, pn] = (process.env.PART || '0/1').split('/').map(Number);
+for (let f = Math.floor(nF * pi / pn); f < Math.floor(nF * (pi + 1) / pn); f++) { frame(f * 1000 / FPS); const buf = Buffer.from(cv.data().buffer); if (!ff.stdin.write(buf)) await new Promise(r => ff.stdin.once('drain', r)); }
 ff.stdin.end(); await new Promise(r => ff.on('close', r)); console.log('video done', TOTAL);

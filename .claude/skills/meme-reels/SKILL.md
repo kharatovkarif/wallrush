@@ -71,3 +71,12 @@ tags readable), then send with SendUserFile.
 `two(meme1, label1, meme2, label2)`; `tags` = `[[player, 'text']]` over pawns;
 kind `big` (long hold, trombone, strong shake) / `tense` (riser, no shake).
 Players: 0 Blue, 1 Red, 2 Yellow, 3 Green. Board is the 11×11 quad mode.
+
+## Made so far (do not reuse the game or the title)
+g8674 "Red was in LAST place", g20356 "1 step from winning… and ended 16 steps away" (22.12.2026, `mkcfg3.mjs`).
+
+## Notes from 22.12.2026
+- `sim.mjs A B` now ranks short (50-100 moves) dramatic games; run 4 ranges in parallel. `list.mjs <seed>` prints the turning points.
+- `viral.mjs` fits long text to the frame, puts memes where they do not cover the tagged pawns, and draws tags above memes.
+- Render in 4 slices at once: `PART=0/4 … PART=3/4 node viral.mjs …`, then join with `ffmpeg -f concat -c copy`.
+- After mixing, check that the number of `move`+`wall` events equals the number of moves in the game.
