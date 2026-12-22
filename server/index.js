@@ -7,7 +7,7 @@ import compression from 'compression';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { WebSocketServer } from 'ws';
+import { WebSocketServer, WebSocket as WsImpl } from 'ws';
 import { tourneyInfo, tourneyBoard, myTourney, awardTourney } from './tourney.js';
 import { cupView, cupJoin } from './cup.js';
 import { attachWs, realOnline, onlineUserIds, roomStats, endingStats, startDraining, isDraining } from './rooms.js';
@@ -18,12 +18,17 @@ import { localDay } from '../public/js/streak.js';
 import { taskForDay } from '../public/js/daily.js';
 import { initPush, pushPublicKey, saveSub, dropSub, pushTick, sendTestPush, announceNow, sendUserPush } from './push.js';
 import { mountPages } from './pages.js';
-import { premiumConfigured, createCheckout, handleWebhook, claimByEmail, offerPrices, premiumState, cancelRenewal, CURRENCIES, syncFromLava, syncState, startPremiumSync, resumeRenewal, REMIND_AHEAD, lastCharge, chargeText, usdRub, rubToUsd, usdRates, stopPremiumSync } from './premium.js';
+import { premiumConfigured, createCheckout, handleWebhook, claimByEmail, offerPrices, premiumState, cancelRenewal, stopCharging, CURRENCIES, syncFromLava, syncState, startPremiumSync, resumeRenewal, REMIND_AHEAD, lastCharge, chargeText, usdRub, rubToUsd, usdRates, stopPremiumSync } from './premium.js';
+import { headers, limit, allow, ldJson, adminDoor, TEXT_PAGE_CSP } from './guard.js';
+import { exportAccount, withdraw, withdrawState, report, reviewNick, startPrivacySweep, WITHDRAW_DAYS } from './privacy.js';
+import { createClient } from '@supabase/supabase-js';
 import { logVisitLater, startWriteQueue, queueStatus, flushWrites } from './queue.js';
 import { dbEnabled, dbStatus, dbDetail, cleanEnv, likeEscape, supa, verifyUser, getProfile, createProfile, claimGuestProgress, leaderboard, dailyLeaderboard, sweepDayPoints, mskDay, myRank, myDayRank, publicProfile, clearNickNotice, restoreStreak, deleteAccount, cacheStats } from './db.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
+app.disable('x-powered-by');
+app.use(headers);
 
 /* Everything we send is squeezed before it goes. Railway charges for every
    gigabyte that leaves the server, and nothing here was compressed: a first
@@ -49,7 +54,7 @@ app.get('/.well-known/assetlinks.json', (req, res) => {
     target: { namespace: 'android_app', package_name: pkg, sha256_cert_fingerprints: prints },
   }]);
 });
-app.use(express.json());
+app.use(express.json({ limit: '64kb' }));
 
 /* The Yandex Games archive calls this API from their servers' origin. Only
    that origin is answered with CORS headers; every other request is untouched
@@ -226,6 +231,7 @@ app.get('/api/profile', async (req, res) => {
       // the date actually paid for; premium_until carries two days of slack
       // so a renewal that clears late does not switch premium off overnight
       prof.premium_paid_until = st?.paidUntil || null;
+      prof.premium_withdraw = await withdrawState(user);
     } catch { /* shown as not renewing */ }
     // a tester's month of Premium: the game says so once, in a window
     try {
@@ -321,6 +327,20 @@ app.post('/api/premium/cancel', async (req, res) => {
   }
 });
 
+// "Withdraw from contract": the 14-day right, one button and a confirmation.
+app.post('/api/premium/withdraw', limit('withdraw', 20, 60 * 60_000), async (req, res) => {
+  if (!dbEnabled) return res.status(503).json({ error: 'pay_off' });
+  const user = await verifyUser(bearer(req));
+  if (!user) return res.status(401).json({ error: 'unauthorized' });
+  try {
+    const r = await withdraw(user, (await getProfile(user.id))?.nick || null);
+    res.status(r.error ? 400 : 200).json(r);
+  } catch (e) {
+    console.error('[premium] withdraw error:', e.message);
+    res.status(500).json({ error: 'failed' });
+  }
+});
+
 app.post('/api/premium/resume', async (req, res) => {
   if (!dbEnabled || !premiumConfigured()) return res.status(503).json({ error: 'pay_off' });
   const user = await verifyUser(bearer(req));
@@ -335,7 +355,7 @@ app.post('/api/premium/resume', async (req, res) => {
 });
 
 const checkoutAt = new Map();
-app.post('/api/premium/checkout', async (req, res) => {
+app.post('/api/premium/checkout', limit('pay', 60, 60 * 60_000), async (req, res) => {
   if (!dbEnabled || !premiumConfigured()) return res.status(503).json({ error: 'pay_off' });
   const user = await verifyUser(bearer(req));
   if (!user) return res.status(401).json({ error: 'unauthorized' });
@@ -445,7 +465,7 @@ app.post('/api/tester/status', async (req, res) => {
   const row = await testerRow(user.id);
   res.json({ joined: Boolean(row?.gmail), gmail: row?.gmail || null, days: row?.app_days || 0, added: Boolean(row?.added_at) });
 });
-app.post('/api/tester/join', async (req, res) => {
+app.post('/api/tester/join', limit('tester', 20, 60 * 60_000), async (req, res) => {
   if (!dbEnabled) return res.status(503).json({ error: 'db_off' });
   const user = await verifyUser(bearer(req));
   if (!user) return res.status(401).json({ error: 'unauthorized' });
@@ -509,14 +529,44 @@ app.post('/api/tester/ping', async (req, res) => {
    the request has to carry the word as well, so a mis-tap or a stray script
    cannot empty somebody's account for them. Everything else is decided from
    the token — a person can only ever delete themselves. */
-app.post('/api/account/delete', async (req, res) => {
+app.post('/api/account/delete', limit('delete', 20, 60 * 60_000), async (req, res) => {
   if (!dbEnabled) return res.status(503).json({ error: 'db_off' });
   const user = await verifyUser(bearer(req));
   if (!user) return res.status(401).json({ error: 'unauthorized' });
   if (req.body?.confirm !== 'DELETE') return res.status(400).json({ error: 'not_confirmed' });
-  const done = await deleteAccount(user.id);
+  // a subscription bought on the website must not go on charging somebody who left
+  await stopCharging(user.id).catch(e => console.error('stopCharging failed:', e.message));
+  const done = await deleteAccount(user.id, user.email);
   if (!done) return res.status(500).json({ error: 'delete_failed' });
   res.json({ ok: true });
+});
+
+// Everything we keep about the account, as one file.
+app.get('/api/account/export', limit('export', 10, 60 * 60_000), async (req, res) => {
+  if (!dbEnabled) return res.status(503).json({ error: 'db_off' });
+  const user = await verifyUser(bearer(req));
+  if (!user) return res.status(401).json({ error: 'unauthorized' });
+  try {
+    const data = await exportAccount(user);
+    res.set('Cache-Control', 'no-store');
+    res.set('Content-Disposition', 'attachment; filename="wallrush-my-data.json"');
+    res.type('application/json').send(JSON.stringify(data, null, 2));
+  } catch (e) {
+    console.error('export failed:', e.message);
+    res.status(500).json({ error: 'failed' });
+  }
+});
+
+// A complaint about a nickname or a review. No account needed.
+app.post('/api/report', limit('report', 10, 60 * 60_000), async (req, res) => {
+  if (!dbEnabled) return res.status(503).json({ error: 'db_off' });
+  try {
+    const r = await report(req.body, await verifyUser(bearer(req)));
+    res.status(r.error ? 400 : 200).json(r);
+  } catch (e) {
+    console.error('report failed:', e.message);
+    res.status(500).json({ error: 'failed' });
+  }
 });
 
 // Create profile with chosen nick (right after signup).
@@ -528,7 +578,7 @@ const deviceOf = (req) => {
   return /^[A-Za-z0-9-]{8,64}$/.test(d) ? d : '';
 };
 
-app.post('/api/profile', async (req, res) => {
+app.post('/api/profile', limit('profile', 60, 60 * 60_000), async (req, res) => {
   const user = await verifyUser(bearer(req));
   if (!user) return res.status(401).json({ error: 'unauthorized' });
   const nick = String(req.body?.nick || '').trim();
@@ -595,7 +645,7 @@ function mailTypo(email) {
 
 // Server-side signup: creates the account already confirmed, so the game
 // never depends on the "Confirm email" toggle in Supabase.
-app.post('/api/register', async (req, res) => {
+app.post('/api/register', limit('register', 30, 60 * 60_000), async (req, res) => {
   if (!dbEnabled) return res.status(503).json({ error: 'db_off' });
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
@@ -705,7 +755,7 @@ app.post('/api/visit', async (req, res) => {
 // they inherit its 60-day cleanup. Deliberately a closed list: this endpoint
 // is public, and an open one would let anyone fill the table.
 const EVENT_KINDS = new Set(['invite_share', 'invite_join']);
-app.post('/api/event', async (req, res) => {
+app.post('/api/event', limit('event', 300, 60 * 60_000), async (req, res) => {
   res.json({ ok: true });                       // never block the client
   if (!dbEnabled) return;
   try {
@@ -719,7 +769,7 @@ app.post('/api/event', async (req, res) => {
   }
 });
 
-app.post('/api/push/subscribe', async (req, res) => {
+app.post('/api/push/subscribe', limit('push', 60, 60 * 60_000), async (req, res) => {
   const device = String(req.body?.device || '');
   if (!/^[A-Za-z0-9-]{8,64}$/.test(device)) return res.status(400).json({ error: 'bad_device' });
   const ok = await saveSub(req.body?.sub, {
@@ -731,7 +781,7 @@ app.post('/api/push/subscribe', async (req, res) => {
 });
 
 // Proof that reminders reach this device, on demand from the profile.
-app.post('/api/push/test', async (req, res) => {
+app.post('/api/push/test', limit('push', 60, 60 * 60_000), async (req, res) => {
   const ok = await sendTestPush(
     String(req.body?.endpoint || '').slice(0, 600),
     String(req.body?.lang || '').slice(0, 8),
@@ -740,22 +790,46 @@ app.post('/api/push/test', async (req, res) => {
   res.json({ ok: true });
 });
 
-app.post('/api/push/unsubscribe', async (req, res) => {
+app.post('/api/push/unsubscribe', limit('push', 60, 60 * 60_000), async (req, res) => {
   await dropSub(String(req.body?.endpoint || ''));
   res.json({ ok: true });
 });
 
-// Login by nick: resolve a nickname to the account email.
-app.post('/api/resolve-login', async (req, res) => {
+/* Signing in with a nickname. The server used to answer a nickname with the
+   account's email, and nicknames are public: anybody could turn the
+   leaderboard into a list of addresses. Now the password comes here together
+   with the nickname, the server signs in itself and hands back only the
+   session. A wrong nickname and a wrong password get the same answer.
+   A client of its own each time: signing in on the shared one would replace
+   the server's own key with a player's. */
+app.post('/api/login-nick', limit('login', 20, 10 * 60_000), async (req, res) => {
   if (!dbEnabled) return res.status(503).json({ error: 'db_off' });
   const nick = String(req.body?.nick || '').trim();
-  if (!nick || nick.length > 32) return res.status(400).json({ error: 'not_found' });
-  const { data: prof } = await supa.from('profiles').select('id').ilike('nick', likeEscape(nick)).maybeSingle();
-  if (!prof) return res.status(404).json({ error: 'not_found' });
-  const { data: u, error } = await supa.auth.admin.getUserById(prof.id);
-  if (error || !u?.user?.email) return res.status(404).json({ error: 'not_found' });
-  res.json({ email: u.user.email });
+  const password = String(req.body?.password || '');
+  const wrong = () => res.status(400).json({ error: 'wrong' });
+  if (!nick || nick.length > 32 || !password || password.length > 200) return wrong();
+  if (!allow('login-nick|' + nick.toLowerCase(), 15, 15 * 60_000)) return res.status(429).json({ error: 'slow_down' });
+  try {
+    const { data: prof } = await supa.from('profiles').select('id').ilike('nick', likeEscape(nick)).maybeSingle();
+    if (!prof) return wrong();
+    const { data: u } = await supa.auth.admin.getUserById(prof.id);
+    if (!u?.user?.email) return wrong();
+    const door = createClient(cleanEnv(process.env.SUPABASE_URL), cleanEnv(process.env.SUPABASE_ANON_KEY), {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      realtime: { transport: WsImpl },
+    });
+    const { data, error } = await door.auth.signInWithPassword({ email: u.user.email, password });
+    if (error?.status === 429) return res.status(429).json({ error: 'slow_down' });
+    if (error || !data?.session) return wrong();
+    res.set('Cache-Control', 'no-store');
+    res.json({ access_token: data.session.access_token, refresh_token: data.session.refresh_token });
+  } catch (e) {
+    console.error('login by nick failed:', e.message);
+    res.status(500).json({ error: 'failed' });
+  }
 });
+// The old address, for a page left open since before the change.
+app.post('/api/resolve-login', (req, res) => res.status(410).json({ error: 'not_found' }));
 
 /* ---------- reviews ----------
    A star out of five, and a couple of words if the player feels like it.
@@ -831,14 +905,14 @@ function sortReviews(rows, f) {
   return rows;   // newest first, as they come out of the database
 }
 
-app.post('/api/review', async (req, res) => {
+app.post('/api/review', limit('review', 20, 60 * 60_000), async (req, res) => {
   if (!dbEnabled) return res.status(503).json({ error: 'db_off' });
   const device = String(req.body?.device || '');
   if (!/^[A-Za-z0-9-]{8,64}$/.test(device)) return res.status(400).json({ error: 'bad_device' });
   const stars = Number(req.body?.stars);
   if (!Number.isInteger(stars) || stars < 1 || stars > 5) return res.status(400).json({ error: 'bad_stars' });
   const body = String(req.body?.text || '').replace(/\s+/g, ' ').trim().slice(0, REVIEW_MAX) || null;
-  const nick = String(req.body?.nick || '').trim().slice(0, 24) || null;
+  const typed = String(req.body?.nick || '').trim().slice(0, 24) || null;
   const lang = String(req.body?.lang || '').slice(0, 8) || null;
   try {
     // An account, or ten matches. A browser is free and a new one is a new
@@ -852,7 +926,8 @@ app.post('/api/review', async (req, res) => {
     if (!user && (v?.games || 0) < REVIEW_MIN_GAMES) {
       return res.status(403).json({ error: 'need_more_games', need: REVIEW_MIN_GAMES, have: v?.games || 0 });
     }
-    const foul = Boolean(body && FOUL.test(body));
+    const nick = await reviewNick(user, typed);
+    const foul = Boolean((body && FOUL.test(body)) || (nick && FOUL.test(nick)));
     const { error } = await supa.from('reviews').upsert({
       device_id: device,
       user_id: user ? user.id : null,
@@ -879,13 +954,15 @@ app.get('/api/reviews', async (req, res) => {
     const device = String(req.query.device || '');
     // which of these the asker has already liked, so the heart comes back
     // filled in rather than empty every time the screen is opened
-    let mine = new Set();
+    let mine = new Set(), mineHidden = false;   // its author is told a review is hidden
     if (/^[A-Za-z0-9-]{8,64}$/.test(device)) {
       const { data } = await supa.from('review_likes').select('review_id').eq('device_id', device).limit(300);
       mine = new Set((data || []).map(r => r.review_id));
+      const { data: own } = await supa.from('reviews').select('hidden').eq('device_id', device).maybeSingle();
+      mineHidden = Boolean(own?.hidden);
     }
     res.json({
-      count, avg, spread,
+      count, avg, spread, mineHidden,
       rows: sortReviews(rows, f).slice(0, 80).map(r => ({
         id: r.id, nick: r.nick, stars: r.stars, text: r.body,
         likes: r.likes, liked: mine.has(r.id), reply: r.reply, at: r.at,
@@ -898,7 +975,7 @@ app.get('/api/reviews', async (req, res) => {
 });
 
 // A like is a tap, and tapping again takes it back.
-app.post('/api/review/like', async (req, res) => {
+app.post('/api/review/like', limit('like', 300, 60 * 60_000), async (req, res) => {
   if (!dbEnabled) return res.status(503).json({ error: 'db_off' });
   const device = String(req.body?.device || '');
   const id = Number(req.body?.id);
@@ -969,6 +1046,7 @@ app.get('/reviews', async (req, res) => {
 </article>`).join('\n');
 
   res.set('Cache-Control', 'public, max-age=300');
+  res.set('Content-Security-Policy', TEXT_PAGE_CSP);
   res.send(`<!doctype html>
 <html lang="en">
 <head>
@@ -978,7 +1056,7 @@ app.get('/reviews', async (req, res) => {
 <meta name="description" content="${count ? `${avg.toFixed(1)} out of 5 from ${count} WallRush players.` : 'What players say about WallRush.'} Ratings and reviews left by the people who play the game.">
 <link rel="canonical" href="https://wallrush.online/reviews">
 <link rel="icon" href="/icons/icon-192.png">
-<script type="application/ld+json">${JSON.stringify(jsonLd)}</script>
+<script type="application/ld+json">${ldJson(jsonLd)}</script>
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -1030,7 +1108,8 @@ app.get('/reviews', async (req, res) => {
   ${cards}
   <footer>
     Ratings are left inside the game after a match, by the players themselves — an account or ten matches played. Good and bad are both here, unedited; where we have answered, the answer is under the review.<br>
-    <a href="/">Play</a> · <a href="/rules">Rules</a> · <a href="/help">Help</a> · <a href="/ru">Русский</a><br>
+    Something here is illegal or insulting? Press ⚑ under the review inside the game, or write to us.<br>
+    <a href="/">Play</a> · <a href="/rules">Rules</a> · <a href="/help">Help</a> · <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a> · <a href="/cookies">Cookies</a> · <a href="/ru">Русский</a><br>
     Email: <a href="mailto:ads@wallrush.online">ads@wallrush.online</a>
   </footer>
 </div>
@@ -1041,7 +1120,7 @@ app.get('/reviews', async (req, res) => {
 /* ---------- owner's private stats page ----------
    /admin?key=<ADMIN_KEY> — full visitor journal: every device, when it came,
    whether it played, how many games; plus live online and daily growth. */
-const ADMIN_KEY = cleanEnv(process.env.ADMIN_KEY) || 'karoboev777';
+const ADMIN_KEY = cleanEnv(process.env.ADMIN_KEY);   // no key set, no admin
 
 const TASK_RU = {
   play4: 'сыграть 4 партии', win2: 'выиграть 2 партии', walls12: 'поставить 12 стен',
@@ -1059,7 +1138,7 @@ app.use('/admin', (req, res, next) => {
   res.set('Pragma', 'no-cache');
   res.set('Expires', '0');
   next();
-});
+}, adminDoor(ADMIN_KEY));
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 const mskFmt = (iso) => {
   const d = new Date(new Date(iso).getTime() + 3 * 3600e3);
@@ -1249,6 +1328,9 @@ const ADMIN_CSS = `
   .search-box { width: 100%; padding: 13px 18px; border-radius: 999px; border: 0; background: var(--c2); color: var(--c6);
                 font: inherit; font-size: 14.5px; margin-bottom: 12px; box-shadow: inset 0 2px 6px rgba(0, 0, 0, .35); outline: none; }
   .search-box::placeholder { color: var(--c4); }
+  .do-form { display: contents; }
+  .do-form button { border: 0; background: none; padding: 6px 0; font: inherit; color: var(--c4); text-decoration: underline; cursor: pointer; text-align: left; }
+  .ar-line .do-form button { font-weight: 700; }
   .rv-reply-form { display: flex; gap: 8px; width: 100%; margin: 10px 0 0; }
   .rv-reply-form .search-box { margin: 0; flex: 1; }
   .rv-reply-go { border: 0; border-radius: 999px; padding: 0 16px; background: var(--c4); color: var(--c6); font: inherit; font-size: 13px; font-weight: 700; }
@@ -1410,7 +1492,7 @@ const NAV_ITEMS = [
   ['watch', 'Честность', '<path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z"/>'],
 ];
 // Sections that are not on the menu light up the one they belong to.
-const NAV_PARENT = { days: 'obzor', audience: 'sources', premium: 'obzor', testers: 'obzor', app: 'obzor' };
+const NAV_PARENT = { days: 'obzor', audience: 'sources', premium: 'obzor', testers: 'obzor', app: 'obzor', asks: 'obzor' };
 /* Живы ли боты — так, чтобы это было видно сразу, а не пришлось искать.
 
    Они существуют внутри процесса и не оставляют следов, пока их партия не
@@ -1451,7 +1533,7 @@ const renderBotStrip = () => {
 const bottomNav = (active) => {
   const on = NAV_PARENT[active] || active;
   return `<nav class="adm-nav">${NAV_ITEMS.map(([id, label, icon]) =>
-    `<a class="an-btn ${on === id ? 'on' : ''}" href="/admin?key=${ADMIN_KEY}&view=${id}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${icon}</svg>${label}</a>`
+    `<a class="an-btn ${on === id ? 'on' : ''}" href="/admin?view=${id}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${icon}</svg>${label}</a>`
   ).join('')}</nav>`;
 };
 
@@ -1683,14 +1765,14 @@ function enhance(root) { countUp(root); chart(root); }
 
 /* ---------- section switching without the white blink ---------- */
 var busy = false;
-function go(url, push) {
+function go(url, push, form) {
   if (busy) return;
   busy = true;
   var old = document.querySelector('.adm-body');
   old.classList.add('leaving');
   prog.classList.add('on'); prog.style.width = '45%';
-  fetch(url, { headers: { 'X-Requested-With': 'adm' }, credentials: 'same-origin' })
-    .then(function (r) { if (!r.ok) throw 0; return r.text(); })
+  fetch(url, form ? { method: 'POST', body: form, credentials: 'same-origin' } : { headers: { 'X-Requested-With': 'adm' }, credentials: 'same-origin' })
+    .then(function (r) { if (!r.ok) throw 0; if (form) { var u = new URL(r.url); url = u.pathname + u.search; } return r.text(); })
     .then(function (html) {
       var doc = new DOMParser().parseFromString(html, 'text/html');
       var fresh = doc.querySelector('.adm-body');
@@ -1706,7 +1788,7 @@ function go(url, push) {
       busy = false;
       setTimeout(function () { prog.classList.remove('on'); prog.style.width = '0'; }, 220);
     })
-    .catch(function () { busy = false; location.href = url; });   // fall back to a plain load
+    .catch(function () { busy = false; location.href = form ? '/admin' : url; });   // fall back to a plain load
 }
 
 document.addEventListener('click', function (e) {
@@ -1721,8 +1803,9 @@ document.addEventListener('submit', function (e) {
   var f = e.target;
   if (!f.action || f.action.indexOf('/admin') === -1) return;
   e.preventDefault();
-  var q = new URLSearchParams(new FormData(f)).toString();
-  go(f.getAttribute('action') + '?' + q, true);
+  var q = new URLSearchParams(new FormData(f));
+  if (f.method === 'post') return go(f.getAttribute('action'), true, q);
+  go(f.getAttribute('action') + '?' + q.toString(), true);
 });
 window.addEventListener('popstate', function () { go(location.pathname + location.search, false); });
 
@@ -1902,59 +1985,47 @@ const visName = (v, byId) => {
   return (v.installed_at ? (maybeDeleted(v) ? '📲❓ ' : '📲 ') : '') + base;
 };
 
-app.get('/admin', async (req, res) => {
-  if ((req.query.key || '') !== ADMIN_KEY) return res.status(404).send('Not found');
+/* Everything in the admin that changes something is a POST to one address: a
+   link can be followed by a preview, a prefetch or another site; a form sent
+   from our own page cannot (see adminDoor). */
+const doBtn = (fields, label, style = '') => `<form method="post" action="/admin/do" class="do-form">${
+  Object.entries(fields).map(([k, v]) => `<input type="hidden" name="${k}" value="${esc(v)}">`).join('')
+}<button type="submit"${style ? ` style="${style}"` : ''}>${label}</button></form>`;
+const BLUE_BTN = 'padding:8px 12px;border-radius:10px;background:#1a73e8;color:#fff;text-decoration:none;font-weight:700';
+
+app.post('/admin/do', express.urlencoded({ extended: false, limit: '64kb', parameterLimit: 20 }), async (req, res) => {
   if (!dbEnabled) return res.send('DB is off');
-
-  const num = (n) => Number(n || 0).toLocaleString('ru');
-  const cnt = async (q) => (await q).count || 0;
-  const today = mskDayStart(Date.now());
-  const todayStartIso = new Date(today * dayMs - 3 * 3600e3).toISOString();
-  const view = ['obzor', 'people', 'audience', 'sources', 'days', 'reviews', 'watch', 'premium', 'testers', 'app'].includes(String(req.query.view))
-    ? String(req.query.view) : 'obzor';
-
-
-  /* Taking somebody off the leaderboards, or putting them back. A flag hides
-     the account from both tables and stops it gaining points; nothing is
-     deleted, and the same link undoes it. The decision is the owner's — the
-     page only shows who plays more than a person can. */
-  if (req.query.flag) {
-    const who = String(req.query.flag);
-    const on = req.query.on === '1';
-    try {
+  const b = req.body || {};
+  const back = (view) => res.redirect(303, '/admin?view=' + view);
+  const id = Number(b.id) || 0;
+  try {
+    /* Taking somebody off the leaderboards, or putting them back. A flag hides
+       the account from both tables and stops it gaining points; nothing is
+       deleted, and the same button undoes it. The decision is the owner's. */
+    if (b.do === 'flag') {
+      const who = String(b.who || ''), on = b.on === '1';
       if (/^u:[0-9a-f-]{36}$/.test(who)) await supa.from('profiles').update({ flagged: on }).eq('id', who.slice(2));
       else if (/^d:[A-Za-z0-9-]{8,64}$/.test(who)) await supa.from('visitors').update({ flagged: on }).eq('device_id', who.slice(2));
       if (on) await supa.rpc('day_points_drop', { w: who });
-    } catch (e) { console.error('flag failed:', e.message); }
-    return res.redirect(`/admin?key=${ADMIN_KEY}&view=watch`);
-  }
-
-  // answering a review, from the form under it
-  if (req.query.reply) {
-    const id = Number(req.query.reply);
-    const text = String(req.query.text || '').trim().slice(0, 500);
-    try {
-      await supa.from('reviews')
-        .update({ reply: text || null, reply_at: text ? new Date().toISOString() : null })
-        .eq('id', id);
-    } catch (e) { console.error('review reply failed:', e.message); }
-    return res.redirect(`/admin?key=${ADMIN_KEY}&view=reviews`);
-  }
-
-  // moderation from the reviews section: one tap hides a review or puts it back
-  const hideId = Number(req.query.hide || 0), showId = Number(req.query.show || 0);
-  if (hideId || showId) {
-    try {
-      await supa.from('reviews').update({ hidden: Boolean(hideId) }).eq('id', hideId || showId);
-    } catch (e) { console.error('review moderation failed:', e.message); }
-    return res.redirect(`/admin?key=${ADMIN_KEY}&view=reviews`);
-  }
-
-  /* The owner has put these testers' addresses into the list in Play Console:
-     mark them, and tell each one on their phone that the test is open. */
-  if (req.query.tester_add) {
-    const ids = String(req.query.tester_add).split(',').filter(x => /^[0-9a-f-]{36}$/.test(x)).slice(0, 200);
-    try {
+      return back('watch');
+    }
+    if (b.do === 'reply' && id) {
+      const text = String(b.text || '').trim().slice(0, 500);
+      await supa.from('reviews').update({ reply: text || null, reply_at: text ? new Date().toISOString() : null }).eq('id', id);
+      return back('reviews');
+    }
+    if (b.do === 'hide' && id) {
+      await supa.from('reviews').update({ hidden: b.on === '1' }).eq('id', id);
+      return back(b.from === 'asks' ? 'asks' : 'reviews');
+    }
+    if (b.do === 'ask_done' && id) {
+      await supa.from('player_requests').update({ done_at: new Date().toISOString() }).eq('id', id).is('done_at', null);
+      return back('asks');
+    }
+    /* The owner has put these testers' addresses into the list in Play Console:
+       mark them, and tell each one on their phone that the test is open. */
+    if (b.do === 'tester_add') {
+      const ids = String(b.ids || '').split(',').filter(x => /^[0-9a-f-]{36}$/.test(x)).slice(0, 200);
       if (ids.length) {
         const { data: fresh } = await supa.from('android_testers').update({ added_at: new Date().toISOString() })
           .in('user_id', ids).is('added_at', null).select('user_id');
@@ -1962,9 +2033,22 @@ app.get('/admin', async (req, res) => {
           sendUserPush(r.user_id, (l) => (TESTER_PUSH[l] || TESTER_PUSH.en)).catch(() => {});
         }
       }
-    } catch (e) { console.error('tester add failed:', e.message); }
-    return res.redirect(`/admin?key=${ADMIN_KEY}&view=testers`);
-  }
+      return back('testers');
+    }
+  } catch (e) { console.error(`admin ${b.do} failed:`, e.message); }
+  back('obzor');
+});
+
+app.get('/admin', async (req, res) => {
+  if (!dbEnabled) return res.send('DB is off');
+
+  const num = (n) => Number(n || 0).toLocaleString('ru');
+  const cnt = async (q) => (await q).count || 0;
+  const today = mskDayStart(Date.now());
+  const todayStartIso = new Date(today * dayMs - 3 * 3600e3).toISOString();
+  const view = ['obzor', 'people', 'audience', 'sources', 'days', 'reviews', 'watch', 'premium', 'testers', 'app', 'asks'].includes(String(req.query.view))
+    ? String(req.query.view) : 'obzor';
+
 
   let content = '';
 
@@ -2010,14 +2094,14 @@ app.get('/admin', async (req, res) => {
     const total = found || 0;
     const pages = Math.max(1, Math.ceil(total / PAGE));
     const link = (o = {}) => {
-      const p = { key: ADMIN_KEY, view: 'people', f, ...(q ? { q } : {}), ...o };
+      const p = { view: 'people', f, ...(q ? { q } : {}), ...o };
       return '/admin?' + Object.entries(p).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
     };
     const tab = (id, label, n) =>
       `<a class="${f === id ? 'on' : ''}" href="${link({ f: id, pg: 1 })}">${label} (${num(n)})</a>`;
     const cardsHtml = (pageRows || []).map(v => {
       const prof = v.user_id ? byId.get(v.user_id) : null;
-      const href = `/admin/v?key=${ADMIN_KEY}&d=${encodeURIComponent(v.device_id)}`;
+      const href = `/admin/v?d=${encodeURIComponent(v.device_id)}`;
       return `<a class="pcard" href="${href}">
         <div class="pc-avatar">${esc((v.last_nick || '?')[0].toUpperCase())}</div>
         <div class="pc-info">
@@ -2037,7 +2121,7 @@ app.get('/admin', async (req, res) => {
     content = `
 <h2>Люди (📲 = установил приложение)</h2>
 <form method="get" action="/admin">
-  <input type="hidden" name="key" value="${ADMIN_KEY}"><input type="hidden" name="view" value="people">
+  <input type="hidden" name="view" value="people">
   <input type="hidden" name="f" value="${esc(f)}">
   <input class="search-box" name="q" value="${esc(q)}" placeholder="Поиск по нику…" autocomplete="off">
 </form>
@@ -2093,7 +2177,7 @@ ${pager}`;
     const list = [...agg.entries()].map(([name, v]) => ({ name, ...v })).sort((a, b) => b.people - a.people);
     const sum = list.reduce((s, c) => s + c.people, 0) || 1;
     const pTab = (id, label) =>
-      `<a class="${geoPeriod === id ? 'on' : ''}" href="/admin?key=${ADMIN_KEY}&view=audience&p=${id}">${label}</a>`;
+      `<a class="${geoPeriod === id ? 'on' : ''}" href="/admin?view=audience&p=${id}">${label}</a>`;
     const geoRows = list.slice(0, 30).map(c => {
       const p = 100 * c.people / sum;
       return `<div class="geo">
@@ -2105,7 +2189,7 @@ ${pager}`;
     const rest = list.slice(30).reduce((s, c) => s + c.people, 0);
 
     content = `<h2>Откуда</h2>
-<div class="seg"><a class="${view === 'audience' ? 'on' : ''}" href="/admin?key=${ADMIN_KEY}&view=audience">Страны и звания</a><a class="${view === 'sources' ? 'on' : ''}" href="/admin?key=${ADMIN_KEY}&view=sources">Источники</a></div>
+<div class="seg"><a class="${view === 'audience' ? 'on' : ''}" href="/admin?view=audience">Страны и звания</a><a class="${view === 'sources' ? 'on' : ''}" href="/admin?view=sources">Источники</a></div>
 <p class="sect">🔥 Серии дней <span class="note" style="font-weight:400">— живая = играл сегодня или вчера</span></p>
 <div class="grid2">
   ${statCard('🔥', 'Живых серий', num(streakAliveN), null)}
@@ -2139,7 +2223,7 @@ ${rest ? `<p class="note">+ ещё ${num(rest)} чел. из остальных 
     }));
     const sum = list.reduce((s, c) => s + c.people, 0) || 1;
     const pTab = (id, label) =>
-      `<a class="${period === id ? 'on' : ''}" href="/admin?key=${ADMIN_KEY}&view=sources&p=${id}">${label}</a>`;
+      `<a class="${period === id ? 'on' : ''}" href="/admin?view=sources&p=${id}">${label}</a>`;
     const rowsHtml = list.map(c => {
       const p = 100 * c.people / sum;
       const pPlayed = c.people ? Math.round(100 * c.played / c.people) : 0;
@@ -2151,7 +2235,7 @@ ${rest ? `<p class="note">+ ещё ${num(rest)} чел. из остальных 
       </div>`;
     }).join('');
     content = `<h2>Откуда</h2>
-<div class="seg"><a class="${view === 'audience' ? 'on' : ''}" href="/admin?key=${ADMIN_KEY}&view=audience">Страны и звания</a><a class="${view === 'sources' ? 'on' : ''}" href="/admin?key=${ADMIN_KEY}&view=sources">Источники</a></div>
+<div class="seg"><a class="${view === 'audience' ? 'on' : ''}" href="/admin?view=audience">Страны и звания</a><a class="${view === 'sources' ? 'on' : ''}" href="/admin?view=sources">Источники</a></div>
 <div class="tabs">${pTab('all', 'За всё время')}${pTab('week', 'За 7 дней')}${pTab('today', 'Сегодня')}</div>
 ${rowsHtml || '<p class="note">Пока нет данных за этот период.</p>'}
 <p class="note"><b>Определяется само.</b> Instagram, TikTok, Facebook и Telegram открывают ссылки во встроенном браузере, который называет себя по имени — такие заходы распознаются без всяких меток. Google, Яндекс, Reddit и обычные сайты видно по переходу. «Прямые» — это те, кто набрал адрес руками с экрана видео: их не определить никак.</p>
@@ -2194,11 +2278,11 @@ ${rowsHtml || '<p class="note">Пока нет данных за этот пер
           <b>${esc(r.nick || 'без ника')} <span class="note" style="font-weight:400">· ${state} · ${mskFmt(r.created_at)}${r.likes ? ' · ♥ ' + r.likes : ''}</span></b>
           <small>${r.body ? esc(r.body) : '<i>без текста, только оценка</i>'}</small>
           ${r.reply ? `<small style="color:var(--accent)"><b>Твой ответ:</b> ${esc(r.reply)}</small>` : ''}
-          <small><a href="/admin?key=${ADMIN_KEY}&view=reviews&${r.hidden ? 'show' : 'hide'}=${r.id}">${r.hidden ? '↩︎ вернуть на сайт' : '✕ убрать с сайта'}</a></small>
+          ${doBtn({ do: 'hide', id: r.id, on: r.hidden ? 0 : 1 }, r.hidden ? '↩︎ вернуть на сайт' : '✕ убрать с сайта')}
         </div>
-        ${r.body ? `<form class="rv-reply-form" method="get" action="/admin">
-          <input type="hidden" name="key" value="${ADMIN_KEY}">
-          <input type="hidden" name="reply" value="${r.id}">
+        ${r.body ? `<form class="rv-reply-form" method="post" action="/admin/do">
+          <input type="hidden" name="do" value="reply">
+          <input type="hidden" name="id" value="${r.id}">
           <input class="search-box" name="text" maxlength="500" placeholder="${r.reply ? 'Изменить ответ…' : 'Ответить на отзыв…'}" value="${esc(r.reply || '')}" autocomplete="off">
           <button class="rv-reply-go" type="submit">Ответить</button>
         </form>` : ''}
@@ -2272,7 +2356,7 @@ ${list.filter(r => r.stars >= 4).map(card).join('') || '<p class="note">Пока
   ${statCard('🧾', 'Оплат и продлений', num(paidEv.length))}
   ${statCard('👀', 'Открыли оплату, не заплатили', num(tried || 0))}
 </div>
-<p class="note" style="margin:6px 0 6px">Сверка с lava.top: ${sync.ok ? `оплаченных счетов там ${num(sync.found)}, новых сейчас добавлено ${num(sync.applied)}` : `не удалась${sync.error ? ' — ' + esc(sync.error) : ''}`} · <a href="/admin?key=${ADMIN_KEY}&view=premium&sync=1">проверить ещё раз</a></p>
+<p class="note" style="margin:6px 0 6px">Сверка с lava.top: ${sync.ok ? `оплаченных счетов там ${num(sync.found)}, новых сейчас добавлено ${num(sync.applied)}` : `не удалась${sync.error ? ' — ' + esc(sync.error) : ''}`} · <a href="/admin?view=premium&sync=1">проверить ещё раз</a></p>
 <p class="note" style="margin:6px 0 14px">Суммы — до комиссии lava.top (8%). Деньги и возвраты — в кабинете lava.top → «Продажи». Возврат: игрок пишет на ads@wallrush.online в течение 14 дней с оплаты → возвращаешь в lava.top → Premium снимется сам.</p>
 ${overdue.length ? `<div class="adreq" style="border:1px solid var(--down)"><div class="ar-top"><b>⚠️ Не удалось отменить в lava.top: ${num(overdue.length)}</b></div><div class="ar-line">Эти игроки выключили автопродление, а lava.top не дала отменить подписку. Отмени вручную в кабинете lava.top, иначе их спишут: ${overdue.map(c => esc(nicks.get(c.user_id) || c.email)).join(', ')}</div>${(cancelFails || []).map(f => `<div class="ar-line">${mskDdMm(f.at.slice(0, 10))} ${f.at.slice(11, 16)} UTC · ответ lava.top: ${esc(JSON.stringify(f.body).slice(0, 160))}</div>`).join('')}</div>` : ''}
 ${await adHealth()}
@@ -2366,7 +2450,7 @@ ${(contracts || []).map(buyer).join('') || '<p class="note">Пока никто 
     const row = (r) => `<div class="ar-line" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
       <b>${esc(nicks.get(r.user_id) || '—')}</b> <span style="user-select:all">${esc(r.gmail)}</span>
       <small>· заявка ${mskDdMm(r.created_at.slice(0, 10))}${r.added_at ? ` · добавлен ${mskDdMm(r.added_at.slice(0, 10))}` : ''} · дней в приложении: <b>${r.app_days}</b>${r.premium_given_at ? ' · 💎 выдан' : ''}</small>
-      ${r.added_at ? '' : `<a style="margin-left:auto;padding:8px 12px;border-radius:10px;background:#1a73e8;color:#fff;text-decoration:none;font-weight:700;display:inline-block" href="/admin?key=${ADMIN_KEY}&view=testers&tester_add=${r.user_id}">✅ Добавил</a>`}
+      ${r.added_at ? '' : `${doBtn({ do: 'tester_add', ids: r.user_id }, '✅ Добавил', 'margin-left:auto;' + BLUE_BTN)}`}
     </div>`;
     content = `<h2>📱 Тестировщики Android</h2>
 <div class="grid2">
@@ -2378,11 +2462,43 @@ ${(contracts || []).map(buyer).join('') || '<p class="note">Пока никто 
 <p class="note" style="margin:6px 0 14px">Как добавить: скопируй почты ниже → Play Console → ракета → «Закрытое тестирование» → alpha → «Количество тестировщиков» → стрелка → у «WallRush testers» → вставь в поле → Enter → «Сохранить изменения». Потом нажми здесь «✅ Добавил» — игрокам придёт уведомление, что можно скачивать.</p>
 ${waiting.length ? `<p class="sect">Почты всех, кто ждёт (скопируй разом)</p>
 <textarea readonly style="width:100%;min-height:70px;box-sizing:border-box;font:inherit;padding:10px;border-radius:10px" onclick="this.select()">${esc(waiting.map(r => r.gmail).join(', '))}</textarea>
-<p style="margin:8px 0 18px"><a style="padding:8px 12px;border-radius:10px;background:#1a73e8;color:#fff;text-decoration:none;font-weight:700;display:inline-block" href="/admin?key=${ADMIN_KEY}&view=testers&tester_add=${waiting.map(r => r.user_id).join(',')}">✅ Добавил всех (${num(waiting.length)})</a></p>` : ''}
+<p style="margin:8px 0 18px">${doBtn({ do: 'tester_add', ids: waiting.map(r => r.user_id).join(',') }, `✅ Добавил всех (${num(waiting.length)})`, BLUE_BTN)}</p>` : ''}
 <p class="sect">Ждут добавления</p>
 <div class="adreq">${waiting.map(row).join('') || '<p class="note">Новых заявок нет.</p>'}</div>
 <p class="sect" style="margin-top:22px">Добавлены</p>
 <div class="adreq">${added.map(row).join('') || '<p class="note">Пока никого.</p>'}</div>`;
+  } else if (view === 'asks') {
+    /* ----- withdrawals from Premium and complaints ----- */
+    const { data: rows } = await supa.from('player_requests').select('*').order('id', { ascending: false }).limit(200);
+    const open = (rows || []).filter(r => !r.done_at), old = (rows || []).filter(r => r.done_at).slice(0, 50);
+    const rids = open.map(r => r.review_id).filter(Boolean);
+    const texts = new Map();
+    if (rids.length) {
+      const { data: rv } = await supa.from('reviews').select('id, body, hidden').in('id', rids);
+      for (const r of rv || []) texts.set(r.id, r);
+    }
+    const WHY = { abuse: 'оскорбление, ненависть', personal: 'чужие личные данные', spam: 'реклама, спам', illegal: 'нарушает закон', other: 'другое' };
+    const ask = (r) => {
+      const rv = texts.get(r.review_id);
+      const till = new Date(new Date(r.created_at).getTime() + WITHDRAW_DAYS * 86400e3).toISOString().slice(0, 10);
+      const head = r.kind === 'withdraw' ? '💸 Вернуть деньги за Premium' : `⚑ Жалоба: ${WHY[r.reason] || ''}`;
+      return `<div class="adreq${r.done_at ? ' done' : ''}">
+        <div class="ar-top"><b>№${r.id} · ${head}</b><span class="note">${mskFmt(r.created_at)}</span></div>
+        ${r.kind === 'withdraw'
+          ? `<div class="ar-line">Ник <b>${esc(r.nick || '—')}</b> · <span style="user-select:all">${esc(r.email || '')}</span></div>
+             <div class="ar-line">Счёт lava.top: <span style="user-select:all">${esc(r.target || '')}</span></div>
+             ${r.done_at ? '' : `<div class="ar-line">Верните деньги в кабинете lava.top до <b>${mskDdMm(till)}</b>, напишите игроку письмо «Отказ получен ${mskFmt(r.created_at)}, деньги отправлены» и нажмите «Готово».</div>`}`
+          : `<div class="ar-line">На кого: <b>${esc(r.target || '—')}</b>${rv ? ` · отзыв: «${esc(rv.body || 'без текста')}»` : ''}</div>
+             ${r.note ? `<div class="ar-line">Пояснение: ${esc(r.note)}</div>` : ''}
+             ${r.email ? `<div class="ar-line">Ответить на <span style="user-select:all">${esc(r.email)}</span>: что решили и почему</div>` : ''}
+             ${rv && !r.done_at ? `<div class="ar-line">${doBtn({ do: 'hide', id: rv.id, on: rv.hidden ? 0 : 1, from: 'asks' }, rv.hidden ? '↩︎ вернуть отзыв' : '✕ скрыть отзыв')}</div>` : ''}`}
+        ${r.done_at ? '' : `<div class="ar-line">${doBtn({ do: 'ask_done', id: r.id }, '✅ Готово')}</div>`}
+      </div>`;
+    };
+    content = `<h2>📨 Заявки и жалобы</h2>
+<p class="note">Возврат денег: 14 дней с заявки. На жалобу отвечайте за несколько дней.</p>
+${open.map(ask).join('') || '<p class="note">Новых нет.</p>'}
+${old.length ? `<p class="sect" style="margin-top:22px">Закрытые</p>${old.map(ask).join('')}` : ''}`;
   } else if (view === 'watch') {
     /* ----- fair play -----
        Half of all players finish six games a day and ninety-nine in a hundred
@@ -2417,7 +2533,7 @@ ${waiting.length ? `<p class="sect">Почты всех, кто ждёт (ско
       return `<div class="adreq${off ? ' done' : ''}">
         <div class="ar-top"><b>${esc(x.nick)}${x.kind === 'guest' ? ' <span class="note">гость</span>' : ''}</b><span class="ar-price">${num(x.max)} <small>в день</small></span></div>
         <div class="ar-line">Дней с 150+ партиями: <b>${x.days}</b> · побед <b>${x.games ? Math.round(100 * x.wins / x.games) : 0}%</b> · очков за эти дни <b>${num(x.pts)}</b></div>
-        <div class="ar-line"><a href="/admin?key=${ADMIN_KEY}&flag=${encodeURIComponent(x.who)}&on=${off ? '0' : '1'}">${off ? '↩︎ вернуть в рейтинг' : '🚫 убрать из рейтинга'}</a></div>
+        <div class="ar-line">${doBtn({ do: 'flag', who: x.who, on: off ? 0 : 1 }, off ? '↩︎ вернуть в рейтинг' : '🚫 убрать из рейтинга')}</div>
       </div>`;
     };
     /* Second list (owner, 21 Dec 2026): high in the table on a win rate no
@@ -2430,7 +2546,7 @@ ${waiting.length ? `<p class="sect">Почты всех, кто ждёт (ско
     const wrow = (p) => `<div class="adreq">
         <div class="ar-top"><b>${esc(p.nick)}</b><span class="ar-price">${Math.round(100 * p.wins / (p.wins + p.losses))}% <small>побед</small></span></div>
         <div class="ar-line">Партий: <b>${num(p.wins + p.losses)}</b> · очков <b>${num(p.points)}</b></div>
-        <div class="ar-line"><a href="/admin?key=${ADMIN_KEY}&flag=${encodeURIComponent('u:' + p.id)}&on=1">🚫 убрать из рейтинга</a></div>
+        <div class="ar-line">${doBtn({ do: 'flag', who: 'u:' + p.id, on: 1 }, '🚫 убрать из рейтинга')}</div>
       </div>`;
     const ends = endingStats();
     const END_RU = { goal: 'дошёл до цели', resign: 'сдался', opponent_left: 'вышел или пропала связь', timeout: 'кончилось время', move_timeout: 'не сделал ход за 30 сек', quad_goal: 'на четверых: дошёл до цели', quad_last_standing: 'на четверых: остался один' };
@@ -2492,7 +2608,7 @@ ${winners.map(wrow).join('') || '<p class="note">Никого.</p>'}
       const rec = dmap.get(day);
       const fresh = npdMap.get(day) || 0;
       if (!rec && !fresh) continue;
-      blocks.push(`<a class="dayrow" href="/admin/day?key=${ADMIN_KEY}&day=${day}">
+      blocks.push(`<a class="dayrow" href="/admin/day?day=${day}">
         <span class="d">${mskDayLabel(day)}${day === today ? ' <span style="color:var(--up);font-size:11px">сегодня</span>' : ''}</span>
         <span class="m">
           <span><i>Новых</i><u style="color:var(--accent)">${num(fresh)}</u></span>
@@ -2559,7 +2675,7 @@ ${blocks.join('') || '<p class="note">Подневная история пише
     // be compared to anything, so say so instead of printing a made-up number.
     const short = dataStart && new Date(range.prevFrom) < new Date(`${dataStart}T00:00:00+03:00`);
     const cmp = (c, pv) => short ? null : pct(c, pv);
-    const pTab = (id, label) => `<a class="${period === id ? 'on' : ''}" href="/admin?key=${ADMIN_KEY}&view=obzor&p=${id}">${label}</a>`;
+    const pTab = (id, label) => `<a class="${period === id ? 'on' : ''}" href="/admin?view=obzor&p=${id}">${label}</a>`;
     const arrow = (d) => d === null ? '' : d > 0 ? `↑ ${d}%` : d < 0 ? `↓ ${Math.abs(d)}%` : '= как было';
     const tone = (d) => d === null ? '' : d > 0 ? 'up' : d < 0 ? 'down' : '';
     const cell = (label, value, d) =>
@@ -2591,6 +2707,7 @@ ${blocks.join('') || '<p class="note">Подневная история пише
     const returningPrev = Math.max(0, prev.active - prev.newPeople);
     const taskPct = dailyTook ? Math.round(100 * dailyDone / dailyTook) : 0;
     // one head-count, only when this page is opened
+    const asksOpen = await cnt(supa.from('player_requests').select('id', { count: 'exact', head: true }).is('done_at', null));
     const testersWaiting = await cnt(supa.from('android_testers').select('user_id', { count: 'exact', head: true })
       .not('gmail', 'is', null).is('added_at', null));
     const premiumNow = await cnt(supa.from('profiles').select('id', { count: 'exact', head: true })
@@ -2623,8 +2740,9 @@ ${period === 'today' && !short ? `<p class="cmp-note" style="margin-top:12px">Д
 
 <p class="h">Требует внимания</p>
 <div class="list">
-  <a class="li" href="/admin?key=${ADMIN_KEY}&view=watch"><div class="ic ${heavyWho.size ? 'warn' : ''}">🛡</div><div class="t"><b>Слишком много партий</b><small>150+ в день за неделю · проверить</small></div><div class="n ${heavyWho.size ? 'warn' : 'ok'}">${heavyWho.size || '✓'}</div><span class="go">›</span></a>
-  <a class="li" href="/admin?key=${ADMIN_KEY}&view=reviews"><div class="ic">⭐</div><div class="t"><b>Отзывы без ответа</b><small>с текстом, за 30 дней</small></div><div class="n">${num(unreplied)}</div><span class="go">›</span></a>
+  <a class="li" href="/admin?view=asks"><div class="ic ${asksOpen ? 'warn' : ''}">📨</div><div class="t"><b>Заявки и жалобы</b><small>вернуть деньги за Premium · жалобы на ники и отзывы</small></div><div class="n ${asksOpen ? 'warn' : 'ok'}">${asksOpen || '✓'}</div><span class="go">›</span></a>
+  <a class="li" href="/admin?view=watch"><div class="ic ${heavyWho.size ? 'warn' : ''}">🛡</div><div class="t"><b>Слишком много партий</b><small>150+ в день за неделю · проверить</small></div><div class="n ${heavyWho.size ? 'warn' : 'ok'}">${heavyWho.size || '✓'}</div><span class="go">›</span></a>
+  <a class="li" href="/admin?view=reviews"><div class="ic">⭐</div><div class="t"><b>Отзывы без ответа</b><small>с текстом, за 30 дней</small></div><div class="n">${num(unreplied)}</div><span class="go">›</span></a>
   <div class="li"><div class="ic ${botTrouble ? 'warn' : ''}">🤖</div><div class="t"><b>Боты</b><small>${bots.ready ? `${bots.awake} за столом из ${bots.total} · свободных ${bots.idle}` : 'не запущены'}</small></div><div class="n ${botTrouble ? 'warn' : 'ok'}">${botTrouble ? esc(botTrouble) : '✓'}</div></div>
 </div>
 
@@ -2635,10 +2753,10 @@ ${period === 'today' && !short ? `<p class="cmp-note" style="margin-top:12px">Д
 
 <p class="h">Подробнее</p>
 <div class="list">
-  <a class="li" href="/admin?key=${ADMIN_KEY}&view=premium"><div class="ic">💎</div><div class="t"><b>Premium</b><small>кто купил, когда, сколько, отмены и возвраты</small></div><div class="n">${num(premiumNow)}</div><span class="go">›</span></a>
-  <a class="li" href="/admin?key=${ADMIN_KEY}&view=app"><div class="ic">📲</div><div class="t"><b>Приложение Google Play</b><small>кто скачал и играет · у кого Premium и до какого</small></div><span class="go">›</span></a>
-  <a class="li" href="/admin?key=${ADMIN_KEY}&view=testers"><div class="ic">📱</div><div class="t"><b>Тестировщики Android</b><small>заявки в тест Google Play: добавить и уведомить</small></div><div class="n">${num(testersWaiting)}</div><span class="go">›</span></a>
-  <a class="li" href="/admin?key=${ADMIN_KEY}&view=days"><div class="ic">📅</div><div class="t"><b>По дням</b><small>две недели: новые, заходы, партии, по часам</small></div><span class="go">›</span></a>
+  <a class="li" href="/admin?view=premium"><div class="ic">💎</div><div class="t"><b>Premium</b><small>кто купил, когда, сколько, отмены и возвраты</small></div><div class="n">${num(premiumNow)}</div><span class="go">›</span></a>
+  <a class="li" href="/admin?view=app"><div class="ic">📲</div><div class="t"><b>Приложение Google Play</b><small>кто скачал и играет · у кого Premium и до какого</small></div><span class="go">›</span></a>
+  <a class="li" href="/admin?view=testers"><div class="ic">📱</div><div class="t"><b>Тестировщики Android</b><small>заявки в тест Google Play: добавить и уведомить</small></div><div class="n">${num(testersWaiting)}</div><span class="go">›</span></a>
+  <a class="li" href="/admin?view=days"><div class="ic">📅</div><div class="t"><b>По дням</b><small>две недели: новые, заходы, партии, по часам</small></div><span class="go">›</span></a>
 </div>
 
 <p class="h">За всё время</p>
@@ -2654,10 +2772,9 @@ ${period === 'today' && !short ? `<p class="cmp-note" style="margin-top:12px">Д
 
 // one day's page: hour-by-hour breakdown (people + games per MSK hour)
 app.get('/admin/day', async (req, res) => {
-  if ((req.query.key || '') !== ADMIN_KEY) return res.status(404).send('Not found');
   if (!dbEnabled) return res.send('DB is off');
   const day = parseInt(String(req.query.day || ''), 10);
-  if (!Number.isFinite(day)) return res.redirect(`/admin?key=${ADMIN_KEY}`);
+  if (!Number.isFinite(day)) return res.redirect(`/admin`);
   const startIso = new Date(day * dayMs - 3 * 3600e3).toISOString();
   const endIso = new Date((day + 1) * dayMs - 3 * 3600e3).toISOString();
   // per-hour counts aggregated in the DB (immune to the 1000-row API limit)
@@ -2685,12 +2802,12 @@ app.get('/admin/day', async (req, res) => {
   const peakHour = hours.reduce((best, x, h) => (x.people > hours[best].people ? h : best), 0);
   const trs = hours.map((x, h) => {
     const dim = x.people === 0 && x.games === 0;
-    const href = `/admin/hour?key=${ADMIN_KEY}&day=${day}&h=${h}`;
+    const href = `/admin/hour?day=${day}&h=${h}`;
     return `<tr class="click"${dim ? ' style="opacity:.35"' : ''} onclick="location.href='${href}'"><td>${String(h).padStart(2, '0')}:00 ›</td><td>${x.people ? `<b>${x.people}</b>` : 0}</td><td>${x.games ? `<b>${x.games}</b>` : 0}</td></tr>`;
   }).join('');
   const n = (x) => Number(x || 0).toLocaleString('ru');
   res.send(adminPage(`${mskDayLabel(day)} — WallRush`, `
-<a class="back" href="/admin?key=${ADMIN_KEY}&view=days">‹ Назад к дням</a>
+<a class="back" href="/admin?view=days">‹ Назад к дням</a>
 <h1>${mskDayLabel(day)}${day === mskDayStart(Date.now()) ? ' — сегодня' : ''}</h1>
 <div class="cards">
   <div class="c hi"><b>${n(fresh)}</b><span>новых людей</span></div>
@@ -2707,12 +2824,11 @@ ${day < mskDayStart(Date.now()) - 7
 
 // one hour's page: minute-by-minute breakdown inside a chosen hour
 app.get('/admin/hour', async (req, res) => {
-  if ((req.query.key || '') !== ADMIN_KEY) return res.status(404).send('Not found');
   if (!dbEnabled) return res.send('DB is off');
   const day = parseInt(String(req.query.day || ''), 10);
   const h = parseInt(String(req.query.h || ''), 10);
   if (!Number.isFinite(day) || !Number.isFinite(h) || h < 0 || h > 23) {
-    return res.redirect(`/admin?key=${ADMIN_KEY}`);
+    return res.redirect(`/admin`);
   }
   const startMs = day * dayMs - 3 * 3600e3 + h * 3600e3;
   const startIso = new Date(startMs).toISOString();
@@ -2754,10 +2870,10 @@ app.get('/admin/hour', async (req, res) => {
     return `<tr${dim ? ' style="opacity:.3"' : ''}><td>${hh}:${String(m).padStart(2, '0')}</td><td>${x.people ? `<b>${x.people}</b>` : 0}</td><td>${x.games ? `<b>${x.games}</b>` : 0}</td></tr>`;
   }).join('');
   const people = shownDevs.map(id => byDevice.get(id)).filter(Boolean).map(v =>
-    `<a href="/admin/v?key=${ADMIN_KEY}&d=${encodeURIComponent(v.device_id)}">${esc(visName(v, byId))}</a>`).join(', ') || '—';
+    `<a href="/admin/v?d=${encodeURIComponent(v.device_id)}">${esc(visName(v, byId))}</a>`).join(', ') || '—';
 
   res.send(adminPage(`${mskDayLabel(day)} ${hh}:00 — WallRush`, `
-<a class="back" href="/admin/day?key=${ADMIN_KEY}&day=${day}">‹ Назад ко дню ${mskDayLabel(day)}</a>
+<a class="back" href="/admin/day?day=${day}">‹ Назад ко дню ${mskDayLabel(day)}</a>
 <div class="person">
   <b>${mskDayLabel(day)}, час ${hh}:00–${hh}:59 (МСК)</b>
   <div class="kv">
@@ -2776,13 +2892,12 @@ ${hourDevices > shownDevs.length ? `<p class="note">Показаны первы�
 
 // one person's page: everything about a single device + day-by-day timeline
 app.get('/admin/v', async (req, res) => {
-  if ((req.query.key || '') !== ADMIN_KEY) return res.status(404).send('Not found');
   if (!dbEnabled) return res.send('DB is off');
   const device = String(req.query.d || '');
   const { data: v } = await supa.from('visitors')
     .select('device_id, first_seen, last_seen, visits, games, last_nick, user_id, lang, tz, installed_at, standalone_at')
     .eq('device_id', device).maybeSingle();
-  if (!v) return res.send(adminPage('Не найден', `<a class="back" href="/admin?key=${ADMIN_KEY}&view=people">‹ Назад</a><p>Человек не найден.</p>`, 'people'));
+  if (!v) return res.send(adminPage('Не найден', `<a class="back" href="/admin?view=people">‹ Назад</a><p>Человек не найден.</p>`, 'people'));
   const prof = v.user_id ? (await supa.from('profiles').select('nick, wins, losses').eq('id', v.user_id).maybeSingle()).data : null;
   // From the permanent rollup, not the raw log — the log keeps 7 days, so this
   // table used to stop a week back while the totals above it covered the whole
@@ -2796,7 +2911,7 @@ app.get('/admin/v', async (req, res) => {
   const nick = prof ? prof.nick : (v.last_nick || '—');
   const region = v.tz ? v.tz.split('/').pop().replace(/_/g, ' ') : '—';
   res.send(adminPage(`${nick} — WallRush`, `
-<a class="back" href="/admin?key=${ADMIN_KEY}&view=people">‹ Назад к списку</a>
+<a class="back" href="/admin?view=people">‹ Назад к списку</a>
 <div class="person">
   <b class="nick">${esc(nick)}</b>
   ${prof ? '<b style="color:var(--up)"> ✔ зарегистрирован</b>' : '<span style="color:var(--dim)"> · гость</span>'}
@@ -2900,7 +3015,7 @@ app.get('/healthz', (req, res) => {
 });
 
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 });
 attachWs(wss);
 
 const PORT = process.env.PORT || 3000;
@@ -2908,6 +3023,7 @@ server.listen(PORT, () => {
   console.log(`WallRush listening on :${PORT} (db: ${dbEnabled ? 'on' : 'off — guest mode'})`);
   startWriteQueue();
   initPush();
+  startPrivacySweep();  // deletes what is older than the policy allows
   startPremiumSync();   // ask lava.top what was paid, in case a webhook never arrives
   // the tournament's prize, given once just after it ends (server/tourney.js)
   setInterval(() => { if (!isDraining()) awardTourney(); }, 60_000).unref?.();

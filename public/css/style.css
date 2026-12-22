@@ -301,7 +301,13 @@ html[data-theme="dark"] .cr-opts button.on { background: rgba(47,109,246,.22); }
 .legal-links a { color: var(--muted); font-size: 12px; cursor: pointer; }
 .legal-links a:active { color: var(--violet); }
 .legal-links span { color: var(--bezel); font-size: 12px; }
-.legal-agree { text-align: center; color: var(--muted); font-size: 10.5px; margin: 8px 12px 0; opacity: .8; }
+.legal-agree { text-align: center; color: var(--muted); font-size: 12px; line-height: 1.45; margin: 8px 12px 0; }
+.legal-agree a { color: inherit; text-decoration: underline; }
+.legal-full { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--bezel); text-align: left; }
+.report-link { display: block; margin: 6px auto 0; color: var(--muted); font-size: 13px; }
+.rp-why { flex-wrap: wrap; margin-bottom: 12px; }
+.rv-flag { border: 0; background: none; font: inherit; font-size: 15px; color: var(--muted); padding: 6px 12px; margin-inline-start: auto; cursor: pointer; }
+.rv-hidden { color: var(--red, #e33d52); }
 /* legal page text: preserve line breaks, scrollable */
 /* Documents keep their title and close button pinned while the body scrolls,
    so a long text never hides the way out of the dialog. */

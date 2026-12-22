@@ -83,7 +83,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <!-- Opens the connection to the ad host early. Costs one handshake and no
        download, and takes that handshake off the wait once Support is tapped. -->
-  <link rel="stylesheet" href="css/style.css?v=212">
+  <link rel="stylesheet" href="css/style.css?v=213">
   <!-- Are we inside somebody else's page? Every game portal forbids running
        your own ads inside theirs, and the ad scripts below start the moment
        the parser reaches them — long before any module could stop one. So the
@@ -188,7 +188,7 @@
       <button class="play-banner" id="tester-banner" hidden>
         <span class="pb-glow" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
         <span class="pb-icon" aria-hidden="true">
-          <img src="icons/icon-192.png?v=212" alt="" width="52" height="52">
+          <img src="icons/icon-192.png?v=213" alt="" width="52" height="52">
           <svg class="pb-ring" viewBox="0 0 64 64"><circle cx="32" cy="32" r="29"/></svg>
           <span class="pb-tick">✓</span>
         </span>
@@ -272,8 +272,10 @@
           <a href="/rules" data-legal="rules" data-i18n="legal_rules">Rules</a><span>·</span>
           <a href="/help" data-legal="help" data-i18n="legal_help">Help</a><span>·</span>
           <a href="/terms" data-legal="terms" data-i18n="legal_terms">Terms</a><span>·</span>
-          <a href="/privacy" data-legal="privacy" data-i18n="legal_privacy">Privacy</a>
+          <a href="/privacy" data-legal="privacy" data-i18n="legal_privacy">Privacy</a><span>·</span>
+          <a href="/cookies" data-legal="cookies" data-i18n="legal_cookies">Cookies</a>
         </nav>
+        <p class="legal-agree" data-agree>By starting to play you accept the <a href="/terms" data-legal="terms">Terms</a>. About your data: <a href="/privacy" data-legal="privacy">Privacy Policy</a>.</p>
       </div>
 
       <!-- A real paragraph, in the page from the moment it is served.
@@ -587,6 +589,7 @@
           <li data-i18n="delete_item_profile"></li>
           <li data-i18n="delete_item_friends"></li>
           <li data-i18n="delete_item_review"></li>
+          <li data-i18n="delete_item_more"></li>
           <li data-i18n="delete_item_login"></li>
         </ul>
         <p class="hint" data-i18n="delete_type"></p>
@@ -798,6 +801,10 @@
         </div>
         <!-- asked twice: the first tap only says what will happen -->
         <button class="btn-link pm-cancel" id="pm-cancel" hidden></button>
+        <!-- the 14-day right to change one's mind: same two taps, then the
+             number and the date of the request stay on screen -->
+        <button class="btn-link pm-cancel" id="pm-withdraw" hidden></button>
+        <p class="pm-note wait" id="pm-withdrawn" hidden></p>
         <button class="btn-big pm-resume" id="pm-resume" data-i18n="pm_resume_btn" hidden></button>
         <button class="btn-big" id="pm-signup" data-i18n="pm_signup" hidden></button>
         <p class="pm-note" id="pm-note" hidden></p>
@@ -832,6 +839,29 @@
           <button class="btn-big btn-outline" id="pl-call" hidden></button>
         </div>
         <p class="hint" id="pl-loading" data-i18n="pl_loading"></p>
+        <button class="btn-link report-link" id="pl-report">⚑ <span data-i18n="report_btn"></span></button>
+      </div>
+    </div>
+
+    <!-- ============ REPORT (a nickname or a review) ============ -->
+    <div class="overlay" id="overlay-report" hidden>
+      <div class="modal">
+        <h2 data-i18n="report_title"></h2>
+        <p class="hint" id="rp-on"></p>
+        <div class="cr-opts rp-why" id="rp-why">
+          <button data-why="abuse" data-i18n="report_abuse"></button>
+          <button data-why="personal" data-i18n="report_personal"></button>
+          <button data-why="spam" data-i18n="report_spam"></button>
+          <button data-why="illegal" data-i18n="report_illegal"></button>
+          <button data-why="other" data-i18n="report_other"></button>
+        </div>
+        <textarea class="input rate-text" id="rp-note" rows="2" maxlength="500" data-i18n-ph="report_note"></textarea>
+        <input class="input" id="rp-email" type="email" maxlength="120" autocomplete="email" data-i18n-ph="report_email">
+        <p class="auth-msg" id="rp-msg" hidden></p>
+        <div class="modal-buttons">
+          <button class="btn-big" id="rp-send" data-i18n="report_send" disabled></button>
+          <button class="btn-big btn-outline" id="rp-cancel" data-i18n="cancel"></button>
+        </div>
       </div>
     </div>
 
@@ -1031,6 +1061,7 @@
       </div>
       <button class="btn-big" id="btn-leave-review" data-i18n="rate_leave"></button>
       <p class="hint" id="rv-gate" hidden></p>
+      <p class="hint rv-hidden" id="rv-hidden" data-i18n="review_hidden" hidden></p>
       <div class="rv-tabs" id="rv-tabs" hidden>
         <button data-f="new" class="on" data-i18n="rv_new"></button>
         <button data-f="text" data-i18n="rv_text"></button>
@@ -1106,6 +1137,7 @@
         <input class="input" id="auth-password" type="password" data-i18n-ph="password" autocomplete="current-password">
         <input class="input" id="auth-nick" data-i18n-ph="nick_label" maxlength="16" hidden>
         <button class="btn-big" id="btn-auth-submit"></button>
+        <p class="legal-agree" id="auth-agree" data-agree hidden></p>
         <button class="btn-link" id="btn-auth-toggle"></button>
         <button class="btn-link" id="btn-forgot" data-i18n="forgot"></button>
         <button class="btn-link" id="btn-auth-cancel" data-i18n="cancel"></button>
@@ -1114,6 +1146,7 @@
 
       <div id="logged-box" class="auth-box" hidden>
         <button class="btn-big btn-outline" id="btn-logout" data-i18n="logout"></button>
+        <button class="btn-link" id="btn-export" data-i18n="data_export"></button>
         <!-- The privacy policy says an account can be deleted. It has to be
              possible from inside the game, or that is not a right, it is a
              sentence in a document. -->
@@ -1231,7 +1264,7 @@
     <div id="toast" hidden></div>
   </div>
 
-  <script src="vendor/supabase.js?v=212" defer></script>
-  <script type="module" src="js/app.js?v=212"></script>
+  <script src="vendor/supabase.js?v=213" defer></script>
+  <script type="module" src="js/app.js?v=213"></script>
 </body>
 </html>

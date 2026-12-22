@@ -417,39 +417,19 @@ export async function recordHumanMatch(mode) {
    right, and both app stores treat it as a requirement rather than a courtesy.
 
    What goes: the profile and everything hanging off it — the friendships in
-   both directions, pending requests either way, their review and the likes on
-   it, the daily-task row — and finally the sign-in itself, so the address can
-   never be used to get back in.
+   both directions, pending requests either way, reviews and likes, tournament
+   results, tasks, notification addresses, app launches, the payment
+   notifications — and finally the sign-in itself.
 
-   What stays: the anonymous visit counts, with the link to this person cut.
-   Those rows carry no name and no address once user_id is gone, and they are
-   how the game knows whether anybody is playing at all. Finished games stay
-   too: they are somebody else's history as much as this player's, and a
-   leaderboard that silently rewrites itself is worse for everyone. */
-export async function deleteAccount(userId) {
+   What stays: the visit counts, moved to a new random number, and the record
+   of a payment. The counts are how the game knows whether anybody plays. */
+export async function deleteAccount(userId, email = '') {
   if (!dbEnabled || !userId) return false;
   try {
-    // reviews first: the likes point at them
-    const { data: mine } = await supa.from('reviews').select('id').eq('user_id', userId);
-    for (const r of mine || []) {
-      await supa.from('review_likes').delete().eq('review_id', r.id);
-    }
-    await supa.from('reviews').delete().eq('user_id', userId);
-    await supa.from('friends').delete().eq('user_id', userId);
-    await supa.from('friends').delete().eq('friend_id', userId);
-    await supa.from('friend_requests').delete().eq('from_id', userId);
-    await supa.from('friend_requests').delete().eq('to_id', userId);
-    await supa.from('daily_progress').delete().eq('key', 'u:' + userId);
-    // Push subscriptions are filed under the device, not the account, and a
-    // subscription is a way to reach this person on their phone. Look up the
-    // devices this account signed in from and take those with it.
-    const { data: devs } = await supa.from('visitors').select('device_id').eq('user_id', userId);
-    for (const d of devs || []) {
-      if (d.device_id) await supa.from('push_subs').delete().eq('device_id', d.device_id);
-    }
-    // the device rows lose the person, and keep the counting
-    await supa.from('visitors').update({ user_id: null, last_nick: null }).eq('user_id', userId);
-    await supa.from('profiles').delete().eq('id', userId);
+    // everything the account owns, in one transaction (db/schema.sql,
+    // forget_account); the profile, friends and testers' rows go with the user
+    const { error: left } = await supa.rpc('forget_account', { uid: userId, mail: email || '' });
+    if (left) { console.error('forget_account failed:', left.message); return false; }
     const { error } = await supa.auth.admin.deleteUser(userId);
     if (error) {
       console.error('deleteAccount: auth user survived:', error.message);

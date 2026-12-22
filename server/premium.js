@@ -422,6 +422,21 @@ export async function cancelRenewal(userId) {
   return (await cancelAtLava(st.contractId, st.email)) ? { ok: true, resumable: false } : { error: 'cancel_failed' };
 }
 
+/* Every subscription of an account that is being deleted or has asked for its
+   money back. One lava.top would
+   not cancel right now is left as renew_off, and cancelDueRenewals tries again
+   before the next charge. */
+export async function stopCharging(userId) {
+  if (!dbEnabled || !userId) return;
+  const { data } = await supa.from('premium_contracts').select('contract_id, email')
+    .eq('user_id', userId).in('status', ['active', 'past_due', 'renew_off']);
+  for (const c of data || []) {
+    let ok = false;
+    try { ok = await cancelAtLava(c.contract_id, c.email); } catch (e) { console.error('[premium] cancel', e.message); }
+    await supa.from('premium_contracts').update({ status: ok ? 'cancelled' : 'renew_off' }).eq('contract_id', c.contract_id);
+  }
+}
+
 export async function resumeRenewal(userId) {
   const st = await premiumState(userId);
   if (!st) return { error: 'no_subscription' };

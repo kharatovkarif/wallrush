@@ -23,6 +23,8 @@ import path from 'path';
 import { createHash } from 'crypto';
 import { fileURLToPath } from 'url';
 import { I18N } from '../public/js/i18n.js';
+import { LEGAL, hasLegal, legalUpdated } from '../public/js/legal.js';
+import { ldJson, TEXT_PAGE_CSP } from './guard.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUB = path.join(__dirname, '../public');
@@ -182,7 +184,7 @@ function frame({ lang, rtl, title, desc, canon, alts, ld, top, body, footer }) {
     `<link rel="canonical" href="${SITE}${canon}">`,
     ...alts.map(([code, href]) => `<link rel="alternate" hreflang="${code}" href="${SITE}${href}">`),
   ].join('\n');
-  const scripts = ld.filter(Boolean).map(o => `<script type="application/ld+json">${JSON.stringify(o)}</script>`).join('\n');
+  const scripts = ld.filter(Boolean).map(o => `<script type="application/ld+json">${ldJson(o)}</script>`).join('\n');
   return `<!doctype html>
 <html lang="${lang}"${rtl ? ' dir="rtl"' : ''}>
 <head>
@@ -225,8 +227,8 @@ const navRow = (lang, here) => NAV[lang]
   .join('');
 
 const FOOT = {
-  ru: `WallRush — бесплатная онлайн-игра «Кворидор». <a href="/">Играть</a> · <a href="/ru/usloviya">Условия</a> · <a href="/ru/konfidencialnost">Конфиденциальность</a><br>Почта: <a href="mailto:ads@wallrush.online">ads@wallrush.online</a>`,
-  en: `WallRush — a free online game of Quoridor. <a href="/">Play</a> · <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a><br>Email: <a href="mailto:ads@wallrush.online">ads@wallrush.online</a>`,
+  ru: `WallRush — бесплатная онлайн-игра «Кворидор». <a href="/">Играть</a> · <a href="/ru/usloviya">Условия</a> · <a href="/ru/konfidencialnost">Конфиденциальность</a> · <a href="/ru/cookies">Cookie</a><br>Почта: <a href="mailto:ads@wallrush.online">ads@wallrush.online</a>`,
+  en: `WallRush — a free online game of Quoridor. <a href="/">Play</a> · <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a> · <a href="/cookies">Cookies</a><br>Email: <a href="mailto:ads@wallrush.online">ads@wallrush.online</a>`,
 };
 
 // The one thing that is not translated text: the game itself, described for a
@@ -359,13 +361,13 @@ const DOCS = [
     path: '/delete-account', lang: 'en', key: 'deletion',
     title: 'Delete your WallRush account',
     desc: 'How to delete a WallRush account on the website or in the Android app, what is deleted, what is kept, and what to do if you cannot sign in.',
-    alt: '/ru/udalenie-akkaunta',
+    alt: '/ru/udalenie-akkaunta', dated: true,
   },
   {
     path: '/ru/udalenie-akkaunta', lang: 'ru', key: 'deletion',
     title: 'Удаление аккаунта WallRush',
     desc: 'Как удалить аккаунт WallRush на сайте или в приложении для Android, что удаляется, что остаётся и что делать, если не получается войти.',
-    alt: '/delete-account',
+    alt: '/delete-account', dated: true,
   },
   {
     path: '/rules', lang: 'en', key: 'rules',
@@ -390,6 +392,18 @@ const DOCS = [
     title: 'WallRush — privacy policy',
     desc: 'What WallRush collects, why, who it is shared with, how long it is kept, and how to delete an account in one step.',
     alt: '/ru/konfidencialnost', dated: true,
+  },
+  {
+    path: '/cookies', lang: 'en', key: 'cookies',
+    title: 'WallRush — cookies and browser storage',
+    desc: 'What WallRush and its advertising networks keep in your browser, why, for how long, and how to refuse or clear it.',
+    alt: '/ru/cookies', dated: true,
+  },
+  {
+    path: '/ru/cookies', lang: 'ru', key: 'cookies',
+    title: 'WallRush — cookie и хранилище браузера',
+    desc: 'Что WallRush и рекламные сети хранят в вашем браузере, зачем, как долго, как отказаться и как всё очистить.',
+    alt: '/cookies', dated: true,
   },
   {
     path: '/ru/pravila', lang: 'ru', key: 'rules',
@@ -419,9 +433,9 @@ const DOCS = [
 
 function docPage(spec, r) {
   const dict = I18N[spec.lang] || I18N.en;
-  const text = dict[`${spec.key}_body`] || '';
+  const text = (hasLegal(spec.key) ? LEGAL[spec.lang]?.[spec.key] : dict[`${spec.key}_body`]) || '';
   const h1 = dict[`${spec.key}_title`] || spec.title;
-  const dated = spec.dated ? `<p class="lede">${esc(dict.doc_updated || '')}</p>` : '';
+  const dated = spec.dated ? `<p class="lede">${esc(legalUpdated(spec.lang))}</p>` : '';
   const home = spec.lang === 'ru'
     ? `<div class="more"><h2>Об игре</h2><p>WallRush — бесплатный кворидор онлайн: один на один или вчетвером, без регистрации, прямо в браузере. <a href="/ru">Что это за игра</a> · <a href="/reviews">Отзывы игроков</a></p><a class="play" href="/">▶ Играть</a></div>`
     : `<div class="more"><h2>About the game</h2><p>WallRush is free online Quoridor — one on one or four at a table, no signup, straight in the browser. <a href="/reviews">What players say</a></p><a class="play" href="/">▶ Play</a></div>`;
@@ -486,8 +500,9 @@ export function mountPages(app, { reviewStats }) {
     }
   };
 
-  app.get('/ru', serve(ruLanding, 'ru'));
-  for (const spec of DOCS) app.get(spec.path, serve((r) => docPage(spec, r), spec.path));
+  const textOnly = (req, res, next) => { res.set('Content-Security-Policy', TEXT_PAGE_CSP); next(); };
+  app.get('/ru', textOnly, serve(ruLanding, 'ru'));
+  for (const spec of DOCS) app.get(spec.path, textOnly, serve((r) => docPage(spec, r), spec.path));
 
   // Written rather than kept in public/, so a new page cannot be added without
   // its address appearing here.

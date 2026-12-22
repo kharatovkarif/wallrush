@@ -1,16 +1,16 @@
 // WallRush client app: screens, board UI, online play (WebSocket), AI mode, auth.
-import { initialState, applyMove, pawnMoves, canPlaceWall, goalRow, cloneState, wallBetween, N } from './engine.js?v=212';
-import { scheduleTick } from './sfx.js?v=212';
-import { aiMove } from './ai.js?v=212';
-import { makeT, LANGS, LANG_CODES, RTL, loadLang } from './i18n.js?v=212';
-import { rankOf, nextRank } from './ranks.js?v=212';
-import { flameClass, isMilestone, FLAMES, MILESTONES } from './streak.js?v=212';
-import { checkNick, nickOk, randomNick } from './nick.js?v=212';
+import { initialState, applyMove, pawnMoves, canPlaceWall, goalRow, cloneState, wallBetween, N } from './engine.js?v=213';
+import { scheduleTick } from './sfx.js?v=213';
+import { aiMove } from './ai.js?v=213';
+import { makeT, LANGS, LANG_CODES, RTL, loadLang } from './i18n.js?v=213';
+import { rankOf, nextRank } from './ranks.js?v=213';
+import { flameClass, isMilestone, FLAMES, MILESTONES } from './streak.js?v=213';
+import { checkNick, nickOk, randomNick } from './nick.js?v=213';
 import {
   embedded, initPortal, inPortal, portalAd, portalPlaying, portalHappy,
   portalLoaded, portalInviteCode, portalShowInvite, portalHideInvite, portalInstant,
   portalRoom, portalOnJoin, portalInviteLink, portalMuted, portalOnMute, portalUserName, portalLang,
-} from './portal.js?v=212';
+} from './portal.js?v=213';
 
 /* ================= state ================= */
 const $ = (id) => document.getElementById(id);
@@ -267,7 +267,7 @@ function getAiWorker() {
   if (aiWorker === false) return null;
   if (!aiWorker) {
     try {
-      aiWorker = new Worker('js/ai-worker.js?v=212', { type: 'module' });
+      aiWorker = new Worker('js/ai-worker.js?v=213', { type: 'module' });
       aiWorker.onmessage = (e) => {
         const cb = aiPending.get(e.data.id);
         aiPending.delete(e.data.id);
@@ -321,7 +321,7 @@ function toast(msg) {
   el.textContent = msg;
   el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
+  toastTimer = setTimeout(() => { el.hidden = true; }, Math.max(2600, String(msg).length * 60));
 }
 
 /* ================= i18n ================= */
@@ -344,6 +344,7 @@ function applyI18n() {
   document.documentElement.lang = lang;
   document.documentElement.dir = RTL.has(lang) ? 'rtl' : 'ltr';
   document.querySelectorAll('[data-i18n]').forEach(el => { el.textContent = t(el.dataset.i18n); });
+  paintAgree();
   document.querySelectorAll('[data-i18n-ph]').forEach(el => { el.placeholder = t(el.dataset.i18nPh); });
   const cur = LANGS.find(l => l.code === lang) || LANGS[0];
   $('btn-lang').textContent = cur.flag + ' ' + cur.code.toUpperCase();
@@ -351,6 +352,23 @@ function applyI18n() {
   document.querySelectorAll('#lang-list button').forEach(b =>
     b.classList.toggle('active', b.dataset.lang === lang));
   updateProfileUI();
+}
+
+/* "By starting to play you accept the Terms": the two names in square brackets
+   become links. Playing is the acceptance; there is nothing to tick. */
+function paintAgree() {
+  for (const el of document.querySelectorAll('[data-agree]')) {
+    el.textContent = '';
+    for (const part of t('legal_agree').split(/(\[[tp]:[^\]]+\])/)) {
+      const m = /^\[([tp]):([^\]]+)\]$/.exec(part);
+      if (!m) { el.append(part); continue; }
+      const a = document.createElement('a');
+      a.dataset.legal = m[1] === 't' ? 'terms' : 'privacy';
+      a.href = '/' + a.dataset.legal;
+      a.textContent = m[2];
+      el.append(a);
+    }
+  }
 }
 
 // The list is built once from LANGS, each entry written in its own language.
@@ -2666,7 +2684,7 @@ $('rp-clip').addEventListener('click', async () => {
   playReplay(false);                       // one thing on the screen at a time
   clipLabel(t('clip_making').replace('%n', '0'), { busy: true });
   try {
-    const { makeClip } = await import('./clip.js?v=212');
+    const { makeClip } = await import('./clip.js?v=213');
     const last = game.history[game.history.length - 1];
     const winner = last?.winner ?? game.state?.winner ?? null;
     const quad = isQuad();
@@ -3504,6 +3522,7 @@ function openAuthForm(mode) {
   $('auth-password').hidden = mode === 'nick' || mode === 'forgot';
   $('auth-nick').hidden = mode !== 'register' && mode !== 'nick';
   $('btn-forgot').hidden = mode !== 'login';
+  $('auth-agree').hidden = mode !== 'register';
   $('btn-auth-toggle').hidden = mode === 'nick' || mode === 'reset' || mode === 'forgot';
   $('btn-auth-submit').textContent =
     mode === 'login' ? t('do_login')
@@ -3585,6 +3604,7 @@ $('btn-auth-submit').addEventListener('click', async () => {
           email_typo: t('err_email_typo').replace('{domain}', data.suggest || ''),
           password_short: t('err_password_short'),
           nick_bad: t('err_nick_bad'), nick_taken: t('err_nick_taken'),
+          slow_down: t('err_slow'),
           nick_rude: t('err_nick_rude'), nick_reserved: t('err_nick_reserved'),
         };
         authMsg(map[data.error] || (data.detail ? `${t('err_generic')}: ${data.detail}` : t('err_generic')));
@@ -3594,19 +3614,25 @@ $('btn-auth-submit').addEventListener('click', async () => {
       if (error) { authMsg(t('auth_error')); return; }
       await afterLogin();
     } else if (authMode === 'login') {
-      let loginEmail = email;
-      if (email && !email.includes('@')) { // a nick was typed — resolve it to the email
-        const r = await fetch('/api/resolve-login', {
+      if (email && !email.includes('@')) {
+        // a nickname: the server signs in with it and hands back the session,
+        // so the email behind a nickname never leaves the server
+        const r = await fetch('/api/login-nick', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ nick: email }),
+          body: JSON.stringify({ nick: email, password }),
         });
-        const d = await r.json();
-        if (d.error) { authMsg(t('err_login_not_found')); return; }
-        loginEmail = d.email;
+        const d = await r.json().catch(() => ({}));
+        if (!d.access_token) {
+          authMsg(t(d.error === 'wrong' ? 'err_login_wrong' : d.error === 'slow_down' ? 'err_slow' : 'err_generic'));
+          return;
+        }
+        const { error } = await supabase.auth.setSession({ access_token: d.access_token, refresh_token: d.refresh_token });
+        if (error) { authMsg(t('err_generic')); return; }
+      } else {
+        const { error } = await supabase.auth.signInWithPassword({ email, password });
+        if (error) { authMsg(t(error.status === 429 ? 'err_slow' : 'auth_error')); return; }
       }
-      const { error } = await supabase.auth.signInWithPassword({ email: loginEmail, password });
-      if (error) { authMsg(t('auth_error')); return; }
       await afterLogin();
     } else if (authMode === 'nick') {
       const nickErr = checkNick(nick);
@@ -3738,19 +3764,36 @@ $('btn-delete-go').addEventListener('click', async () => {
     session = null;
     profile = null;
     forgetPremium();
-    localStorage.removeItem('wr_nick');
-    sessionStorage.removeItem('wr_nick');
-    sessionStorage.removeItem('wr_ws_token');
-    $('overlay-delete').hidden = true;
-    updateProfileUI();
-    await sendHello();
-    toast(t('delete_done'));
-    show('screen-home');
+    /* The device number goes as well, and with it every other note this game
+       left here except how it is set up. A fresh load starts as a new guest;
+       carrying on in this page would send the old number back to the server. */
+    const keep = new Set(['wr_lang', 'wr_theme', 'wr_sound', 'wr_vibro']);
+    for (const store of [localStorage, sessionStorage]) {
+      for (const k of Object.keys(store)) if (k.startsWith('wr_') && !keep.has(k) && k !== 'wr_twa') store.removeItem(k);
+    }
+    sessionStorage.setItem('wr_deleted', '1');
+    location.replace('/');
   } catch {
     $('delete-msg').textContent = t('delete_failed');
     $('delete-msg').hidden = false;
     btn.disabled = false;
   }
+});
+
+// everything we hold about the account, as a file
+$('btn-export').addEventListener('click', async () => {
+  const btn = $('btn-export');
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/account/export', { headers: await authHeaders() });
+    if (!r.ok) throw new Error(String(r.status));
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(await r.blob());
+    a.download = 'wallrush-my-data.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+  } catch (e) { toast(t(e.message === '429' ? 'err_slow' : 'err_generic')); }
+  btn.disabled = false;
 });
 
 $('btn-logout').addEventListener('click', async () => {
@@ -3909,15 +3952,18 @@ async function sendReview() {
   localStorage.setItem('wr_rate_answered', '1');
   localStorage.setItem('wr_rate_stars', String(stars));
   $('overlay-rate').hidden = true;
-  // every review goes on the page now, good or bad
-  toast(t('rate_sent_public'));
+  // every review goes on the page, good or bad, unless it breaks the rules;
+  // then its author is told so instead of being left to wonder
+  let hidden = false;
   try {
-    await fetch('/api/review', {
+    const r = await fetch('/api/review', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
       body: JSON.stringify({ device: deviceId, stars, text, nick: myNick(), lang }),
     });
+    hidden = (await r.json()).published === false;
   } catch { /* the answer is not worth an error message to the player */ }
+  toast(t(hidden ? 'review_hidden' : 'rate_sent_public'));
   if (rateStandalone || stars >= 4) loadReviews();
 }
 
@@ -3968,10 +4014,12 @@ async function loadReviews() {
         ${row.reply ? `<div class="rv-answer"><b>WallRush</b><p>${esc(row.reply)}</p></div>` : ''}
         <div class="rv-foot">
           <span>${rvDate(row.at)}</span>
+          <button class="rv-flag" data-flag="${row.id}" data-nick="${esc(row.nick)}" aria-label="${esc(t('report_btn'))}">⚑</button>
           <button class="rv-like${row.liked ? ' on' : ''}" data-like="${row.id}">♥ <b>${row.likes || 0}</b></button>
         </div>
       </div>`).join('');
     $('rv-empty').hidden = Boolean(r.rows && r.rows.length);
+    $('rv-hidden').hidden = !r.mineHidden;
     const played = Number(localStorage.getItem('wr_games') || 0);
     const mayWrite = Boolean(session) || played >= RATE_AFTER_GAMES;
     $('btn-leave-review').textContent = rateAnswered() ? t('rate_change') : t('rate_leave');
@@ -3990,6 +4038,54 @@ $('rv-tabs').addEventListener('click', (e) => {
   rvFilter = b.dataset.f;
   $('rv-tabs').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
   loadReviews();
+});
+
+/* ---------- reporting a review or a nickname ---------- */
+let reportOn = null;
+function openReport(target) {
+  reportOn = { ...target, reason: '' };
+  $('rp-on').textContent = t('report_on').replace('%n', () => target.nick || '');
+  $('rp-why').querySelectorAll('button').forEach(b => b.classList.remove('on'));
+  $('rp-note').value = '';
+  $('rp-email').value = '';
+  $('rp-msg').hidden = true;
+  $('rp-send').disabled = true;
+  $('overlay-report').hidden = false;
+}
+$('rp-why').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-why]');
+  if (!b || !reportOn) return;
+  reportOn.reason = b.dataset.why;
+  $('rp-why').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+  $('rp-send').disabled = false;
+});
+$('rp-cancel').addEventListener('click', () => { $('overlay-report').hidden = true; });
+$('rp-send').addEventListener('click', async () => {
+  $('rp-send').disabled = true;
+  try {
+    const r = await fetch('/api/report', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
+      body: JSON.stringify({ ...reportOn, note: $('rp-note').value, email: $('rp-email').value }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!d.ok) throw new Error(d.error || '');
+    $('overlay-report').hidden = true;
+    toast(t('report_done').replace('%n', d.id));
+  } catch (e) {
+    $('rp-msg').textContent = t(e.message === 'slow_down' ? 'err_slow' : 'report_err');
+    $('rp-msg').hidden = false;
+    $('rp-send').disabled = false;
+  }
+});
+$('pl-report').addEventListener('click', () => {
+  const nick = $('pl-nick').textContent;
+  closePlayer();
+  openReport({ nick });
+});
+$('rv-list').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-flag]');
+  if (b) openReport({ review: Number(b.dataset.flag), nick: b.dataset.nick });
 });
 
 // A like is a tap and tapping again takes it back. The number moves at once
@@ -4399,22 +4495,41 @@ function renderDoc(target, text) {
   }
 }
 
-document.querySelectorAll('.legal-links a[data-legal]').forEach(a =>
-  a.addEventListener('click', (e) => {
-    // the href points at the page version of this document, which is there for
-    // crawlers and for anyone who lands on it from a search — a player who is
-    // already in the game gets the dialog instead
-    e.preventDefault();
-    const p = a.dataset.legal; // rules | help | terms | privacy
-    $('legal-title').textContent = t(p + '_title');
-    renderDoc($('legal-text'), t(p + '_body'));
-    // only the two legal documents carry a revision date
-    const dated = p === 'terms' || p === 'privacy';
-    $('legal-updated').hidden = !dated;
-    if (dated) $('legal-updated').textContent = t('doc_updated');
-    $('overlay-legal').hidden = false;
-    $('legal-text').scrollTop = 0;   // only sticks once the dialog is laid out
-  }));
+async function openDoc(p) {   // rules | help | terms | privacy | cookies
+  let text = t(p + '_body'), lead = '', date = '';
+  if (p === 'terms' || p === 'privacy' || p === 'cookies') {
+    // long texts, so they are fetched only by somebody who opens them
+    try {
+      const m = await import('./legal.js?v=213');
+      ({ text, lead } = m.legalDoc(p, lang));
+      date = m.legalUpdated(lang);
+    } catch { location.href = '/' + p; return; }
+  }
+  $('legal-title').textContent = t(p + '_title');
+  renderDoc($('legal-text'), text);
+  if (lead) {
+    // no full translation: the main points in the player's language, then the
+    // English text, which has to read left to right even in Persian
+    const full = document.createElement('div');
+    full.dir = 'ltr'; full.lang = 'en'; full.className = 'legal-full';
+    full.append(...$('legal-text').childNodes);
+    const head = document.createElement('div');
+    renderDoc(head, lead);
+    $('legal-text').append(head, full);
+  }
+  $('legal-updated').hidden = !date;
+  $('legal-updated').textContent = date;
+  $('overlay-legal').hidden = false;
+  $('legal-text').scrollTop = 0;   // only sticks once the dialog is laid out
+}
+// The href points at the page version of the document, for crawlers and for a
+// new tab; a player already in the game gets the dialog.
+document.addEventListener('click', (e) => {
+  const a = e.target.closest?.('a[data-legal]');
+  if (!a || e.metaKey || e.ctrlKey) return;
+  e.preventDefault();
+  openDoc(a.dataset.legal);
+});
 $('legal-close').addEventListener('click', () => { $('overlay-legal').hidden = true; });
 
 $('theme-toggle').addEventListener('change', (e) => {
@@ -4801,7 +4916,45 @@ function fillPremiumModal() {
   const cancel = $('pm-cancel');
   cancel.hidden = !renews;
   if (!cancel.dataset.armed) cancel.textContent = t('pm_cancel_btn');
+  const wd = profile?.premium_withdraw;
+  const back = $('pm-withdraw');
+  back.hidden = !wd?.can;
+  if (!back.dataset.armed) back.textContent = t('pm_wd_btn');
+  $('pm-withdrawn').hidden = !wd?.id;
+  if (wd?.id) {
+    $('pm-withdrawn').textContent = t('pm_wd_state').replace('%n', wd.id)
+      .replace('%d', new Date(wd.at).toLocaleString(lang === 'en' ? 'en-GB' : lang, { dateStyle: 'medium', timeStyle: 'short' }));
+  }
 }
+
+$('pm-withdraw').addEventListener('click', async () => {
+  const btn = $('pm-withdraw');
+  if (!btn.dataset.armed) {
+    btn.dataset.armed = '1';
+    btn.textContent = t('pm_wd_confirm');
+    return;
+  }
+  btn.disabled = true;
+  const note = $('pm-note');
+  try {
+    const r = await fetch('/api/premium/withdraw', { method: 'POST', headers: await authHeaders() });
+    const d = await r.json().catch(() => ({}));
+    if (!d.ok) throw new Error(d.error || '');
+    if (profile) {
+      profile.premium_withdraw = { id: d.id, at: d.at };
+      profile.premium_renews = false;
+      profile.premium_resumable = false;
+    }
+    note.hidden = true;
+  } catch {
+    note.classList.remove('wait');
+    note.textContent = t('pm_wd_err');
+    note.hidden = false;
+  }
+  delete btn.dataset.armed;
+  btn.disabled = false;
+  fillPremiumModal();
+});
 
 $('pm-cancel').addEventListener('click', async () => {
   const btn = $('pm-cancel');
@@ -4895,6 +5048,7 @@ function openPremium(from) {
   $('pm-buy').disabled = false;
   $('pm-note').hidden = true;
   delete $('pm-cancel').dataset.armed;
+  delete $('pm-withdraw').dataset.armed;
   document.querySelectorAll('.pm-plan').forEach(b => { b.disabled = false; });
   fillPremiumModal();
   $('overlay-premium').hidden = false;
@@ -5249,6 +5403,11 @@ board.addEventListener('wheel', (e) => {
 // once the offer is known, and take the flag out of the address bar.
 try {
   const q = new URLSearchParams(location.search);
+  // the page after an account was deleted: say that it is done
+  if (sessionStorage.getItem('wr_deleted')) {
+    sessionStorage.removeItem('wr_deleted');
+    setTimeout(() => toast(t('delete_done')), 700);
+  }
   if (q.get('premium') === '1') {
     q.delete('premium');
     history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : '') + location.hash);
