@@ -25,7 +25,7 @@ for (const st of steps) {
   for (const r of [].concat(st.react || [])) ev.push({ t: T + (r.d || 0), k: 'pop' });
   T += hold;
 }
-for (const st of steps) if (st.react && st.react.length) {
+for (const st of steps) if (st.react && st.react.length && !st.fixed) {
   const pts = (st.tags || []).map(t => { const q = S[st.ply].pawns[t.p]; return [cx(q.c), cy(q.r) - 30]; });
   const free = (x, y) => pts.length ? Math.min(...pts.map(([a, b]) => Math.max(Math.abs(a - x), Math.abs(b - y)))) : 999;
   const L = 300, R = W - 300, Tp = BY + 270, Bt = BY + 730;

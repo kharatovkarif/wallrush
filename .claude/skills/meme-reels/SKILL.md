@@ -73,7 +73,7 @@ kind `big` (long hold, trombone, strong shake) / `tense` (riser, no shake).
 Players: 0 Blue, 1 Red, 2 Yellow, 3 Green. Board is the 11×11 quad mode.
 
 ## Made so far (do not reuse the game or the title)
-g8674 "Red was in LAST place", g20356 "1 step from winning… and ended 16 steps away" (22.12.2026, `mkcfg3.mjs`).
+g8674 "Red was in LAST place", g20356 "1 step from winning… and ended 16 steps away" (22.12.2026, `mkcfg3.mjs`), g40697 "Red sent everyone back, so why did they all block BLUE?" (23.12.2026, `mkcfg4.mjs`; a step with `fixed: true` keeps its own meme x/y).
 
 ## Notes from 22.12.2026
 - `sim.mjs A B` now ranks short (50-100 moves) dramatic games; run 4 ranges in parallel. `list.mjs <seed>` prints the turning points.
