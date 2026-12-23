@@ -1,7 +1,9 @@
 /* ---------- the doorman ----------
-   Rate limits, response headers, the owner's sign-in to /admin, and the one
-   safe way to print data inside a <script> tag. */
+   Rate limits, response headers, the owner's sign-in to /admin, and the safe
+   ways to print somebody else's words: esc() in HTML, ldJson() in <script>. */
 import { createHmac, timingSafeEqual } from 'node:crypto';
+
+export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 /* JSON inside HTML. JSON.stringify leaves "</script>" exactly as it was typed,
    so a review could close our tag and open its own. "<" written as \u003c is

@@ -208,6 +208,18 @@ export function onlineUserIds() {
 
 export function realOnline() { return clients.size; } // for the owner's admin page
 
+/* Who is at a table this minute, for the owner's admin and nothing else: it
+   says which names are our bots. */
+export function liveGames() {
+  const out = [];
+  for (const r of rooms.values()) {
+    if (r.status === 'over' || !r.players.some(p => !p.isBot)) continue;
+    out.push({ mode: r.mode || 'duel', status: r.status, closed: Boolean(r.code), since: r.status === 'playing' ? r.startedAt || 0 : 0,
+      players: r.players.map(p => ({ nick: p.nick, bot: Boolean(p.isBot), who: p.isBot ? null : p.userId ? 'u:' + p.userId : p.deviceId ? 'd:' + p.deviceId : null })) });
+  }
+  return out;
+}
+
 /* What the server is holding in memory, by container. Printed with the hourly
    [health] line and served on /healthz, so that memory creeping up on the
    Railway graph can be matched to the thing that is growing instead of being
@@ -359,6 +371,7 @@ function startGame(room) {
   const bankMs = room.noTime ? 8_640_000_000 : (room.bankMs || BANK_MS);
   room.bank = new Array(n).fill(bankMs);
   room.status = 'playing';
+  room.startedAt = Date.now();
   room.played = (room.played || 0) + 1;
   room.moves = 0;
   room.out = {};            // seat -> why they are no longer playing

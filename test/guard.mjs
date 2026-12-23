@@ -8,6 +8,7 @@ import { ldJson, allow } from '../server/guard.js';
 import { readReport, withinWithdraw } from '../server/privacy.js';
 import { LEGAL, legalDoc } from '../public/js/legal.js';
 import { I18N } from '../public/js/i18n.js';
+import { answers } from './admin-rows.mjs';
 
 // ---- the pure parts
 const evil = { a: '</script><script>alert(1)</script>', b: 'x\u2028y & z' };
@@ -43,7 +44,7 @@ const rowsOf = {
   profiles: [{ id: UID, nick: 'Alice', premium_until: '2099-01-01T00:00:00Z', points: 5, wins: 1, losses: 1, created_at: '2026-12-01T00:00:00Z' }],
   premium_contracts: [{ contract_id: 'c1', user_id: UID, email: 'a@example.com', plan: 'month', status: 'active', paid_until: '2099-01-01T00:00:00Z', created_at: '2026-12-01T00:00:00Z' }],
   premium_events: [{ event_type: 'payment.success', contract_id: 'c1', created_at: new Date(now - 3 * day).toISOString(), email: 'a@example.com', amount: 5, currency: 'USD' }],
-  reviews: [{ id: 9, stars: 5, body: '</script><script>alert(1)</script>', nick: '</script><b>', hidden: false, likes: 0, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' }],
+  reviews: [{ id: 9, stars: 5, body: '</script><script>alert(1)</script>', nick: '</script><b>', user_id: null, device_id: 'dev-00000001', lang: 'en', reply: null, hidden: false, likes: 0, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' }],
   player_requests: [],
 };
 const fake = http.createServer((req, res) => {
@@ -61,6 +62,8 @@ const fake = http.createServer((req, res) => {
     if (u.pathname === '/auth/v1/user') return req.headers.authorization === 'Bearer ' + jwt ? send(200, user) : send(401, {});
     if (u.pathname.startsWith('/auth/v1/admin/users/')) { if (req.method === 'DELETE') writes.push({ deleted: u.pathname }); return send(200, user); }
     const table = u.pathname.split('/').pop();
+    if (table === 'admin_asks') return send(200, rowsOf.player_requests);
+    if (u.pathname.includes('/rpc/') && answers[table]) return send(200, answers[table]);
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       writes.push({ table, method: req.method, body: body ? JSON.parse(body) : null, q: u.search });
       if (table === 'player_requests' && req.method === 'POST') {
@@ -126,13 +129,17 @@ try {
   const adm = (p, h = {}) => fetch(base + p, { redirect: 'manual', headers: h });
   assert.equal((await adm('/admin')).status, 404);
   assert.equal((await adm('/admin?key=wrong')).status, 404);
-  const into = await adm('/admin?key=test-key&view=reviews');
-  assert.equal(into.status, 302); assert.equal(into.headers.get('location'), '/admin?view=reviews');
+  const into = await adm('/admin?key=test-key&view=premium');
+  assert.equal(into.status, 302); assert.equal(into.headers.get('location'), '/admin?view=premium');
   const set = into.headers.get('set-cookie'); assert(/HttpOnly/.test(set) && /SameSite=Lax/.test(set) && !set.includes('test-key'));
   const cookie = set.split(';')[0];
-  for (const v of ['obzor', 'people', 'audience', 'sources', 'reviews', 'premium', 'testers', 'watch', 'asks', 'days', 'app']) {
-    const r = await adm('/admin?view=' + v, { cookie }); const t = await r.text();
-    assert.equal(r.status, 200, v + log.slice(-300)); assert(!t.includes('test-key') && !/undefined|\[object/.test(t.replace(/<script[\s\S]*?<\/script>/g, '')), v);
+  assert.equal((await adm('/admin?view=premium', { cookie })).headers.get('location'), '/admin/money', 'an old bookmark finds its page');
+  assert.equal((await adm('/admin?view=constructor', { cookie })).status, 200);
+  for (const p of ['', '/growth', '/app', '/players', '/player?w=u:' + UID, '/money', '/asks', '/reviews', '/fair', '/live', '/day', '/health']) {
+    assert.equal((await adm('/admin' + p)).status, 404, p + ' without the key');
+    const r = await adm('/admin' + p, { cookie }); const t = await r.text();
+    assert.equal(r.status, 200, p + log.slice(-300)); assert(!t.includes('test-key') && !/undefined|NaN|\[object|Не получилось/.test(t.replace(/<script[\s\S]*?<\/script>/g, '')), p);
+    assert.match(r.headers.get('cache-control'), /no-store/); assert.equal(r.headers.get('x-frame-options'), 'DENY');
   }
   assert.equal((await adm('/admin', { cookie: cookie + 'x' })).status, 404, 'a forged cookie');
   const act = (b, h) => fetch(base + '/admin/do', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded', ...h }, body: new URLSearchParams(b) });
@@ -141,6 +148,11 @@ try {
   assert.equal(writes.filter(w => w.table === 'reviews').length, 0, 'nothing written by either');
   assert.equal((await act({ do: 'hide', id: 9, on: 1 }, { cookie, origin: base })).status, 303);
   assert.deepEqual(writes.find(w => w.table === 'reviews').body, { hidden: true });
+  const to = async (b) => (await act(b, { cookie, origin: base })).headers.get('location');
+  assert.equal(await to({ do: 'nothing', w: '//evil.example' }), '/admin?no=fail', 'back to our own pages only');
+  assert.match(await to({ do: 'gift', uid: UID, plan: 'month', w: 'u:' + UID }), /no=own$/, 'no gift over a paid subscription');
+  assert.equal(await to({ do: 'ungift', id: 'c1' }), '/admin?no=none', 'what was bought is not taken away');
+  assert(!writes.some(w => w.table === 'premium_contracts'));
   await adm('/admin?hide=9&flag=u:' + UID + '&on=1', { cookie });
   assert(!writes.some(w => w.table === 'profiles'), 'a link changes nothing');
 
@@ -151,7 +163,11 @@ try {
   const wd = await (await post('/api/premium/withdraw', {}, me)).json(); assert(wd.ok && wd.id && wd.at, JSON.stringify(wd) + log.slice(-400));
   const wd2 = await (await post('/api/premium/withdraw', {}, me)).json(); assert.equal(wd2.id, wd.id, 'asked twice, one request');
   assert.equal((await (await fetch(base + '/api/profile', { headers: me })).json()).profile?.premium_withdraw?.id, wd.id);
-  assert.match(await (await adm('/admin?view=asks', { cookie })).text(), /Вернуть деньги за Premium[\s\S]*Жалоба/);
+  assert.match(await (await adm('/admin/asks', { cookie })).text(), /Вернуть деньги за Premium[\s\S]*Жалоба/);
+  assert.equal(await to({ do: 'refunded', id: wd.id }), '/admin/asks?ok=refunded', log.slice(-300));
+  assert(writes.some(w => w.table === 'premium_contracts' && w.body.status === 'refunded' && w.q.includes('c1')), 'the Premium goes with the money');
+  assert(writes.some(w => w.table === 'player_requests' && w.method === 'PATCH' && w.body.done_at && w.q.includes('eq.' + wd.id)));
+  assert.equal(await to({ do: 'refunded', id: 999 }), '/admin/asks?no=gone');
   assert.equal((await adm('/api/account/export')).status, 401);
   const copy = await (await fetch(base + '/api/account/export', { headers: me })).json();
   assert.equal(copy.account.email, 'a@example.com'); assert.equal(copy.profile.nick, 'Alice');

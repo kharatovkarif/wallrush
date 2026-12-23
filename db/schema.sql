@@ -85,45 +85,6 @@ select (at at time zone 'Europe/Moscow')::date, device_id,
 from public.visit_log group by 1, 2
 on conflict (day, device_id) do update set games = greatest(visitor_days.games, excluded.games);
 
--- All four dashboard numbers for one window in a single round trip. A window
--- that snaps to MSK midnights is answered from the daily rollup; a partial one
--- ("today so far", "yesterday up to this hour") falls back to the raw log.
-create or replace function public.admin_period_stats(from_ts timestamptz, to_ts timestamptz)
-returns table (new_people bigint, active bigint, games bigint, humans bigint)
-language plpgsql security definer set search_path = public stable as $$
-declare
-  d0 date := (from_ts at time zone 'Europe/Moscow')::date;
-  d1 date := (to_ts   at time zone 'Europe/Moscow')::date;
-  whole_days boolean :=
-    from_ts = (d0::timestamp at time zone 'Europe/Moscow') and
-    to_ts   = (d1::timestamp at time zone 'Europe/Moscow');
-begin
-  if whole_days then
-    select coalesce(count(distinct vd.device_id), 0), coalesce(sum(vd.games), 0)
-      into active, games
-      from public.visitor_days vd where vd.day >= d0 and vd.day < d1;
-  else
-    select coalesce(count(distinct vl.device_id), 0),
-           coalesce(count(*) filter (where vl.kind = 'game'), 0)
-      into active, games
-      from public.visit_log vl where vl.at >= from_ts and vl.at < to_ts;
-  end if;
-
-  select count(*) into new_people from public.visitors v
-    where v.first_seen >= from_ts and v.first_seen < to_ts;
-  select count(*) into humans from public.human_matches hm
-    where hm.at >= from_ts and hm.at < to_ts;
-  return next;
-end $$;
-revoke all on function public.admin_period_stats(timestamptz, timestamptz) from anon, authenticated;
-
--- The first day with any history, so the dashboard can refuse to print a
--- percentage against a window that predates the data instead of inventing one.
-create or replace function public.admin_data_start() returns date
-language sql security definer set search_path = public stable as $$
-  select min(day) from public.visitor_days $$;
-revoke all on function public.admin_data_start() from anon, authenticated;
-
 -- Per-day people and games from the permanent rollup. visit_log now keeps only
 -- 7 days of raw events (at ~90k games/day, 60 days of them filled the whole
 -- 500 MB database), so the Дни section reads its history from here instead.
@@ -161,31 +122,7 @@ begin
   return new;
 end $$;
 
--- Lifetime figures that do not depend on the raw log. "Games for all time" was
--- counted straight out of visit_log, which now keeps only 7 days: it read
--- 244,777 when the real figure was 1,639,335.
-create or replace function public.admin_totals()
-returns table (people bigint, games bigint, humans bigint, installs bigint, regs bigint)
-language sql security definer set search_path = public stable as $$
-  select (select count(*) from public.visitors),
-         (select coalesce(sum(games), 0) from public.visitor_days),
-         (select count(*) from public.human_matches),
-         (select count(*) from public.visitors where installed_at is not null),
-         (select count(*) from public.visitors where user_id is not null)
-$$;
-revoke all on function public.admin_totals() from anon, authenticated;
-
--- One person's day-by-day history, from the permanent rollup.
-create or replace function public.admin_person_days(dev text)
-returns table (day date, visits integer, games integer)
-language sql security definer set search_path = public stable as $$
-  select vd.day, vd.visits, vd.games
-  from public.visitor_days vd
-  where vd.device_id = dev
-  order by vd.day desc
-  limit 400
-$$;
-revoke all on function public.admin_person_days(text) from anon, authenticated;
+-- (the owner's admin reads all this through the admin_* functions at the end)
 
 -- ---------------------------------------------------------------------------
 -- Friends. Adding someone you have just played is mutual and immediate — you
@@ -467,7 +404,7 @@ $$;
 --
 --   visit_log_device_idx (device_id, at desc) — 79 MB, scanned 8 times ever.
 --     Built for the per-person page in /admin; that page reads visitor_days
---     now (see admin_person_days above), so nothing looks the log up by device.
+--     now (see admin_person at the end), so nothing looks the log up by device.
 --
 --   visit_log_pkey (id) — 32 MB, never scanned. The log is written and read by
 --     time; nothing addresses a row by its id.
@@ -816,3 +753,387 @@ alter default privileges for role postgres in schema public revoke all on sequen
 alter default privileges for role postgres in schema public revoke execute on functions from anon, authenticated;
 alter default privileges for role postgres in schema public revoke execute on functions from public;
 drop policy if exists "profiles are readable by everyone" on public.profiles;
+
+-- ============ the owner's admin (24 Dec 2026) ============
+-- Everything the admin shows is added up here and comes back as one JSON
+-- value: a plain select stops at 1000 rows without saying so. All of it only
+-- reads (admin_rename aside), is called by the server alone, and is kept in
+-- its memory for minutes (server/admin-data.js), so opening a page costs the
+-- database nothing most of the time. Every day here is a Moscow day.
+
+-- the door a new player came through, from visitors.source
+create or replace function public.admin_src(s text) returns text
+language sql immutable set search_path = '' as $$
+  select case
+    when coalesce(s, '') = '' then 'none'
+    when s = 'direct' then 'direct'
+    when s = 'ref:online.wallrush.twa' then 'app'
+    when s = 'ig' or s like '%instagram%' then 'instagram'
+    when s like '%tiktok%' then 'tiktok'
+    when s = 'fb' or s like '%facebook%' then 'facebook'
+    when s ~ '(messenger|line\.android|teams\.)' then 'other'
+    when s = 'google' or s ~ '^ref:(www\.)?google\.' or s like 'ref:com.google.%' then 'google'
+    when s ~ '(yandex|ya\.ru|bing|duckduckgo|search|yahoo|brave|ecosia|coccoc|naver|qwant|baidu)' then 'search'
+    else 'other' end
+$$;
+
+-- New players by day and door: how many, how many played at least one game,
+-- signed up, came back the next day, came back within a week.
+create or replace function public.admin_growth(from_day date) returns jsonb
+language sql stable set search_path = 'public', 'pg_temp' as $$
+  with n as (
+    select device_id, (first_seen at time zone 'Europe/Moscow')::date d, admin_src(source) s,
+           games > 0 played, user_id is not null reg
+    from visitors where first_seen >= from_day::timestamp at time zone 'Europe/Moscow'
+  ), b as (
+    select n.device_id, n.d, n.s, n.played, n.reg,
+           coalesce(bool_or(v.day = n.d + 1), false) b1, count(v.day) > 0 b7
+    from n left join visitor_days v
+      on v.device_id = n.device_id and v.day > n.d and v.day <= n.d + 7 and v.day > from_day
+    group by 1, 2, 3, 4, 5
+  ), g as (
+    select d, s, count(*) n, count(*) filter (where played) p, count(*) filter (where reg) r,
+           count(*) filter (where b1) b1, count(*) filter (where b7) b7
+    from b group by 1, 2
+  )
+  select coalesce(jsonb_agg(jsonb_build_object('d', d, 's', s, 'n', n, 'p', p, 'r', r, 'b1', b1, 'b7', b7) order by d, s), '[]') from g
+$$;
+
+-- today so far against yesterday up to the same minute, and what is waiting
+create or replace function public.admin_home() returns jsonb
+language sql stable set search_path = 'public', 'pg_temp' as $$
+  with t as (select now() n1, date_trunc('day', now() at time zone 'Europe/Moscow') at time zone 'Europe/Moscow' n0),
+  w as (select n0, n1, n0 - interval '1 day' p0, n1 - interval '1 day' p1 from t),
+  l as (select count(distinct device_id) filter (where at >= n0) people, count(distinct device_id) filter (where at < p1) people0,
+               count(*) filter (where at >= n0 and kind = 'game') games, count(*) filter (where at < p1 and kind = 'game') games0
+        from visit_log, w where at >= p0 and kind in ('game', 'visit')),
+  v as (select count(*) filter (where first_seen >= n0) fresh, count(*) filter (where first_seen < p1) fresh0
+        from visitors, w where first_seen >= p0),
+  h as (select count(*) filter (where at >= n0) live, count(*) filter (where at < p1) live0 from human_matches, w where at >= p0),
+  a as (select count(*) filter (where first_at >= n0) app, count(*) filter (where first_at >= p0 and first_at < p1) app0,
+               count(*) filter (where last_at >= n1 - interval '7 days') app_week, count(*) app_all from app_devices, w),
+  r as (select count(*) filter (where created_at >= n0) regs, count(*) filter (where created_at < p1) regs0 from profiles, w where created_at >= p0),
+  q as (select count(*) filter (where kind = 'withdraw') refunds, min(created_at) filter (where kind = 'withdraw') refund_at,
+               count(*) filter (where kind = 'report') reports from player_requests where done_at is null),
+  s as (select count(*) reviews, count(*) filter (where stars <= 3) bad from reviews
+        where reply is null and not hidden and coalesce(body, '') <> '' and created_at > now() - interval '30 days'),
+  d as (select count(*) took, count(*) filter (where done) did from daily_progress where day = (now() at time zone 'Europe/Moscow')::date)
+  select to_jsonb(l) || to_jsonb(v) || to_jsonb(h) || to_jsonb(a) || to_jsonb(r) || to_jsonb(q) || to_jsonb(s) || to_jsonb(d)
+  from l, v, h, a, r, q, s, d
+$$;
+
+-- The app from Google Play: first launches by day, and who comes back. "Fresh"
+-- are those who had never been on the site before: the two groups behave
+-- differently and must not be averaged into each other.
+create or replace function public.admin_app(from_day date) returns jsonb
+language sql stable set search_path = 'public', 'pg_temp' as $$
+  with a as (
+    select d.device_id, (d.first_at at time zone 'Europe/Moscow')::date d, d.last_at, v.tz,
+           v.device_id is null or v.first_seen >= d.first_at - interval '1 hour' fresh
+    from app_devices d left join visitors v using (device_id)
+  ), b as (
+    select a.device_id, a.d, a.fresh, coalesce(bool_or(x.day = a.d + 1), false) b1, count(x.day) > 0 b7
+    from a left join visitor_days x on x.device_id = a.device_id and x.day > a.d and x.day <= a.d + 7
+    where a.d >= from_day group by 1, 2, 3
+  ), g as (
+    select d, count(*) n, count(*) filter (where fresh) f,
+           count(*) filter (where fresh and b1) f1, count(*) filter (where fresh and b7) f7,
+           count(*) filter (where not fresh and b1) o1, count(*) filter (where not fresh and b7) o7
+    from b group by 1
+  )
+  select jsonb_build_object(
+    'days', (select coalesce(jsonb_agg(to_jsonb(g) order by d), '[]') from g),
+    'all', (select count(*) from a),
+    'day', (select count(*) from a where last_at > now() - interval '1 day'),
+    'week', (select count(*) from a where last_at > now() - interval '7 days'),
+    'places', (select coalesce(jsonb_agg(to_jsonb(z)), '[]') from (select tz, count(*) n from a where tz is not null group by 1) z))
+$$;
+
+-- where players are, by time zone: new in the period, in the one before it,
+-- and everybody who came at least once
+create or replace function public.admin_places(days integer) returns jsonb
+language sql stable set search_path = 'public', 'pg_temp' as $$
+  with w as (select (now() at time zone 'Europe/Moscow')::date::timestamp at time zone 'Europe/Moscow' t),
+  g as (
+    select tz, count(*) filter (where last_seen >= t - days * interval '1 day') a,
+           count(*) filter (where first_seen >= t - days * interval '1 day' and first_seen < t) n,
+           count(*) filter (where first_seen >= t - 2 * days * interval '1 day' and first_seen < t - days * interval '1 day') p
+    from visitors, w where last_seen >= t - 2 * days * interval '1 day' and coalesce(tz, '') <> '' group by 1
+  )
+  select coalesce(jsonb_agg(to_jsonb(g)), '[]') from g
+$$;
+
+-- the exact addresses behind the doors, for whoever wants to look closer
+create or replace function public.admin_sites(from_day date) returns jsonb
+language sql stable set search_path = 'public', 'pg_temp' as $$
+  select coalesce(jsonb_agg(to_jsonb(g)), '[]') from (
+    select source s, admin_src(source) g, count(*) n from visitors
+    where first_seen >= from_day::timestamp at time zone 'Europe/Moscow' and coalesce(source, '') <> ''
+    group by 1 order by 3 desc limit 60) g
+$$;
+
+/* Lists of people, one row a person: an account with everything it plays on
+   put together, or a guest's device. who = 'u:<uuid>' or 'd:<device>'. */
+create or replace function public.admin_people(kind text, q text default '', lim integer default 50, off integer default 0) returns jsonb
+language plpgsql stable set search_path = 'public', 'pg_temp' as $$
+declare
+  ids text[]; uids uuid[]; devs text[];
+  today date := (now() at time zone 'Europe/Moscow')::date;
+  pat text := '%' || replace(replace(replace(q, '\', '\\'), '%', '\%'), '_', '\_') || '%';
+begin
+  lim := least(greatest(lim, 1), 200); off := greatest(off, 0);
+  if kind = 'find' then
+    select array_agg(w order by ex desc, pts desc) into ids from (
+      select 'u:' || p.id w, lower(p.nick) = lower(q) ex, p.points pts from profiles p where p.nick ilike pat
+      union all
+      select 'd:' || v.device_id, lower(v.last_nick) = lower(q), v.points from visitors v where v.user_id is null and v.last_nick ilike pat
+      order by 2 desc, 3 desc limit lim offset off) x;
+  elsif kind = 'new' then
+    select array_agg(w order by t desc) into ids from (
+      select coalesce('u:' || user_id, 'd:' || device_id) w, max(first_seen) t from visitors
+      where first_seen > now() - interval '14 days' group by 1 order by 2 desc limit lim offset off) x;
+  elsif kind = 'seen' then
+    select array_agg(w order by t desc) into ids from (
+      select coalesce('u:' || user_id, 'd:' || device_id) w, max(last_seen) t from visitors
+      where last_seen > now() - interval '3 days' group by 1 order by 2 desc limit lim offset off) x;
+  elsif kind = 'acc' then
+    select array_agg(w order by t desc) into ids from (
+      select 'u:' || id w, created_at t from profiles order by 2 desc limit lim offset off) x;
+  elsif kind = 'top' then
+    select array_agg(w order by t desc) into ids from (
+      select 'u:' || id w, points t from profiles where not flagged order by 2 desc, id limit lim offset off) x;
+  elsif kind = 'premium' then
+    select array_agg(w order by t) into ids from (
+      select 'u:' || id w, premium_until t from profiles where premium_until > now() order by 2, id limit lim offset off) x;
+  elsif kind = 'off' then
+    select array_agg(w order by t desc) into ids from (
+      select 'u:' || id w, points t from profiles where flagged
+      union all select 'd:' || device_id, points from visitors where flagged and user_id is null
+      order by 2 desc limit lim offset off) x;
+  elsif kind = 'app' then
+    select array_agg(w order by pr desc, t desc) into ids from (
+      select w, bool_or(coalesce(p.premium_until > now(), false)) pr, max(t) t from (
+        select coalesce('u:' || coalesce(d.user_id, v.user_id), 'd:' || d.device_id) w, coalesce(d.user_id, v.user_id) u, d.last_at t
+        from app_devices d left join visitors v using (device_id)
+        union all select 'u:' || user_id, user_id, app_last::timestamptz from android_testers where app_days > 0) z
+      left join profiles p on p.id = z.u group by 1 order by 2 desc, 3 desc limit lim offset off) x;
+  else
+    select array_agg(w order by g desc) into ids from (
+      select coalesce('u:' || v.user_id, 'd:' || x.device_id) w, sum(x.games) g
+      from visitor_days x join visitors v using (device_id)
+      where x.day > today - 7 group by 1 order by 2 desc limit lim offset off) x;
+  end if;
+
+  select array_agg(substr(w, 3)::uuid) filter (where w like 'u:%'), array_agg(substr(w, 3)) filter (where w like 'd:%')
+    into uids, devs from unnest(ids) w;
+
+  return (
+    with dv as materialized (
+      select v.*, coalesce('u:' || v.user_id, 'd:' || v.device_id) w from visitors v
+      where v.device_id = any(devs) or v.user_id = any(uids)
+    ), agg as (
+      select w, sum(games) games, sum(visits) visits, min(first_seen) first, max(last_seen) last,
+             (array_agg(tz order by last_seen desc) filter (where coalesce(tz, '') <> ''))[1] tz,
+             (array_agg(source order by first_seen) filter (where coalesce(source, '') <> ''))[1] src,
+             (array_agg(last_nick order by last_seen desc) filter (where last_nick is not null))[1] nick,
+             max(points) points, bool_or(flagged) flagged
+      from dv group by 1
+    ), wk as (
+      select dv.w, sum(x.games) games from dv join visitor_days x on x.device_id = dv.device_id and x.day > today - 7 group by 1
+    ), ap as (
+      select coalesce('u:' || coalesce(d.user_id, dv.user_id), 'd:' || d.device_id) w, min(d.first_at) first, max(d.last_at) last
+      from app_devices d left join dv using (device_id) where d.user_id = any(uids) or d.device_id in (select device_id from dv) group by 1
+    ), pr as (
+      select user_id, min(created_at) since, array_agg(distinct case when contract_id like '%:%' then split_part(contract_id, ':', 1) else plan end) why
+      from premium_contracts where user_id = any(uids) and paid_until > now() and status <> 'refunded' group by 1
+    )
+    select coalesce(jsonb_agg(jsonb_build_object(
+      'who', k.w, 'nick', coalesce(p.nick, agg.nick), 'acc', p.id is not null,
+      'games', coalesce(agg.games, 0), 'week', coalesce(wk.games, 0), 'visits', coalesce(agg.visits, 0),
+      'first', coalesce(agg.first, p.created_at), 'last', agg.last, 'since', p.created_at, 'tz', agg.tz, 'src', admin_src(agg.src),
+      'points', coalesce(p.points, agg.points, 0), 'wins', p.wins, 'losses', p.losses,
+      'off', coalesce(p.flagged, agg.flagged, false), 'app', ap.first, 'app_last', ap.last,
+      'prem', case when p.premium_until > now() then p.premium_until end, 'prem_from', pr.since, 'prem_why', pr.why) order by k.o), '[]')
+    from unnest(ids) with ordinality k(w, o)
+    left join profiles p on k.w = 'u:' || p.id
+    left join agg on agg.w = k.w left join wk on wk.w = k.w left join ap on ap.w = k.w left join pr on pr.user_id = p.id);
+end $$;
+
+-- everything about one person, on one page
+create or replace function public.admin_person(who text) returns jsonb
+language plpgsql stable set search_path = 'public', 'pg_temp' as $$
+declare uid uuid; devs text[]; nm text; today date := (now() at time zone 'Europe/Moscow')::date;
+begin
+  if who ~ '^u:[0-9a-f-]{36}$' then uid := substr(who, 3)::uuid;
+  else
+    select user_id into uid from visitors where device_id = substr(who, 3);
+    if uid is null then devs := array[substr(who, 3)]; end if;
+  end if;
+  if uid is not null then
+    select coalesce(array_agg(device_id), '{}') into devs from visitors where user_id = uid;
+    select nick into nm from profiles where id = uid;
+  else
+    select last_nick into nm from visitors where device_id = devs[1];
+  end if;
+  return jsonb_build_object(
+    'id', uid,
+    'profile', (select to_jsonb(p) from (select nick, wins, losses, points, streak, streak_best, streak_day, created_at, flagged, premium_until, nick_notice,
+        (select count(*) from profiles b where b.points > a.points and not b.flagged) + (select count(*) from bot_players b where b.points > a.points) + 1 place
+        from profiles a where id = uid) p),
+    'devices', (select coalesce(jsonb_agg(to_jsonb(d) order by d.last_seen desc), '[]') from (
+        select v.device_id, v.first_seen, v.last_seen, v.visits, v.games, v.last_nick, v.lang, v.tz, v.source, admin_src(v.source) src, v.points, v.streak,
+               v.flagged, v.installed_at, a.first_at app_first, a.last_at app_last
+        from visitors v left join app_devices a using (device_id) where v.device_id = any(devs)) d),
+    'days', (select coalesce(jsonb_agg(to_jsonb(x) order by x.day), '[]') from (
+        select vd.day, sum(vd.games) games, sum(vd.visits) visits from generate_series(today - 59, today, interval '1 day') g
+        join visitor_days vd on vd.day = g::date and vd.device_id = any(devs) group by 1) x),
+    'premium', (select coalesce(jsonb_agg(to_jsonb(c) order by c.created_at desc), '[]') from (
+        select contract_id, plan, status, paid_until, created_at from premium_contracts where user_id = uid and paid_until is not null) c),
+    'opened', (select count(*) from premium_contracts where user_id = uid and paid_until is null),
+    'reports', (select coalesce(jsonb_agg(to_jsonb(r) order by r.id desc), '[]') from (
+        select id, kind, created_at, reason, note, done_at from player_requests where kind = 'report' and lower(target) = lower(nm)) r),
+    'reviews', (select coalesce(jsonb_agg(to_jsonb(r) order by r.id desc), '[]') from (
+        select id, stars, body, hidden, reply, created_at from reviews where user_id = uid or device_id = any(devs)) r),
+    'friends', (select count(*) from friends where user_id = uid),
+    'push', (select count(*) from push_subs where device_id = any(devs)),
+    'cup', (select to_jsonb(c) from (select country, points, wins from cup_players where user_id = uid order by season desc limit 1) c));
+end $$;
+
+-- Premium: how often the payment page is opened, what was paid, who has it
+create or replace function public.admin_money(from_day date) returns jsonb
+language sql stable set search_path = 'public', 'pg_temp' as $$
+  with c as (select *, contract_id like '%:%' gift from premium_contracts),
+  e as (select id, event_type t, contract_id, email, amount, currency, outcome, created_at,
+               event_type like '%payment.success' paid, event_type ~* 'refund|chargeback' back from premium_events),
+  o as (select (created_at at time zone 'Europe/Moscow')::date d, count(*) n, count(distinct user_id) people from c
+        where not gift and created_at >= from_day::timestamp at time zone 'Europe/Moscow' group by 1),
+  y as (select (created_at at time zone 'Europe/Moscow')::date d, count(*) n from e
+        where paid and created_at >= from_day::timestamp at time zone 'Europe/Moscow' group by 1)
+  select jsonb_build_object(
+    'days', (select coalesce(jsonb_agg(jsonb_build_object('d', coalesce(o.d, y.d), 'opened', coalesce(o.n, 0), 'people', coalesce(o.people, 0), 'paid', coalesce(y.n, 0)) order by coalesce(o.d, y.d)), '[]') from o full join y on y.d = o.d),
+    'opened', (select count(*) from c where not gift), 'openers', (select count(distinct user_id) from c where not gift),
+    'paid', (select count(*) from e where paid),
+    'sums', (select coalesce(jsonb_object_agg(currency, s), '{}') from (select coalesce(currency, 'USD') currency, sum(amount) s from e where paid group by 1) z),
+    'sums30', (select coalesce(jsonb_object_agg(currency, s), '{}') from (select coalesce(currency, 'USD') currency, sum(amount) s from e where paid and created_at > now() - interval '30 days' group by 1) z),
+    'now', (select count(*) from profiles where premium_until > now()),
+    'bought', (select count(distinct user_id) from c where not gift and paid_until > now() and status <> 'refunded'),
+    'subs', (select coalesce(jsonb_agg(to_jsonb(s) order by s.paid_until desc), '[]') from (
+        select c.contract_id, c.user_id, p.nick, c.email, c.plan, c.status, c.paid_until, c.created_at from c left join profiles p on p.id = c.user_id
+        where not gift and paid_until is not null) s),
+    'gifts', (select coalesce(jsonb_agg(to_jsonb(g) order by g.until), '[]') from (
+        select split_part(contract_id, ':', 1) why, max(paid_until) until, count(distinct user_id) n from c where gift and paid_until > now() group by 1, (paid_until at time zone 'Europe/Moscow')::date) g),
+    'events', (select coalesce(jsonb_agg(to_jsonb(v) order by v.id desc), '[]') from (
+        select e.id, e.t, e.amount, e.currency, e.outcome, e.created_at, e.email, p.nick, p.id uid from e
+        left join c on c.contract_id = e.contract_id left join profiles p on p.id = c.user_id order by e.id desc limit 60) v),
+    'late', (select coalesce(jsonb_agg(coalesce(p.nick, c.email)), '[]') from c left join profiles p on p.id = c.user_id
+        where c.status = 'renew_off' and c.paid_until > now() and c.paid_until < now() + interval '2 days'),
+    'refused', (select coalesce(jsonb_agg(to_jsonb(h)), '[]') from (select at, status from premium_hooks where reason = 'cancel_failed' order by id desc limit 3) h),
+    'last_opened', (select max(created_at) from c where not gift))
+$$;
+
+-- complaints and refunds, with what each one is about
+create or replace function public.admin_asks() returns jsonb
+language sql stable set search_path = 'public', 'pg_temp' as $$
+  select coalesce(jsonb_agg(to_jsonb(z) order by z.done_at is not null, z.id desc), '[]') from (
+    select r.*, v.body review, v.stars, v.hidden, v.user_id review_uid, v.device_id review_dev,
+           (select 'u:' || p.id from profiles p where r.review_id is null and r.kind = 'report' and lower(p.nick) = lower(r.target)) target_who,
+           (select p.flagged from profiles p where lower(p.nick) = lower(r.target)) target_off,
+           (select p.nick from profiles p where p.id = r.user_id) from_nick
+    from player_requests r left join reviews v on v.id = r.review_id
+    where r.done_at is null or r.done_at > now() - interval '60 days' order by r.done_at is not null, r.id desc limit 200) z
+$$;
+
+/* Who plays more than a person can (150+ games in one day, last 7 days), and
+   who wins more than a person does. Shown to the owner, never acted on here. */
+create or replace function public.admin_heavy() returns jsonb
+language sql stable set search_path = 'public', 'pg_temp' as $$
+  select jsonb_build_object(
+    'many', (select coalesce(jsonb_agg(to_jsonb(a) order by a.top desc), '[]') from (
+      select d.who, (array_agg(d.nick order by d.day desc))[1] nick, count(*) days, max(d.wins + d.losses) top,
+             sum(d.wins + d.losses) games, sum(d.wins) wins, sum(d.points) points,
+             bool_or(coalesce(p.flagged, false)) "off"
+      from points_days d left join profiles p on d.who = 'u:' || p.id
+      where d.day > (now() at time zone 'Europe/Moscow')::date - 7 and d.kind <> 'bot' and d.wins + d.losses >= 150
+      group by 1 order by 4 desc limit 40) a),
+    'wins', (select coalesce(jsonb_agg(to_jsonb(b)), '[]') from (
+      select 'u:' || id who, nick, points, wins, losses from (
+        select id, nick, points, wins, losses from profiles where not flagged order by points desc limit 300) t
+      where wins + losses >= 800 and wins >= 0.88 * (wins + losses) order by points desc limit 40) b))
+$$;
+
+-- when the site was silent for ten minutes or more: at two dozen events a
+-- minute that is a stop, not a quiet hour. The log keeps seven days.
+create or replace function public.admin_health() returns jsonb
+language sql stable set search_path = 'public', 'pg_temp' as $$
+  select jsonb_build_object(
+    'gaps', (select coalesce(jsonb_agg(jsonb_build_object('from', at, 'to', nx) order by at desc), '[]') from (
+      select at, lead(at) over (order by at) nx from visit_log where at > now() - interval '7 days' and kind in ('game', 'visit')) x
+      where nx - at > interval '10 minutes'),
+    'last', (select max(at) from visit_log where at > now() - interval '1 day'),
+    'size', pg_database_size(current_database()),
+    'push', (select count(*) from push_subs))
+$$;
+
+-- lifetime figures, from the permanent rollup: visit_log keeps seven days
+create or replace function public.admin_totals()
+returns table (people bigint, games bigint, humans bigint, installs bigint, regs bigint)
+language sql stable set search_path = 'public', 'pg_temp' as $$
+  select (select count(*) from visitors), (select coalesce(sum(games), 0) from visitor_days), (select count(*) from human_matches),
+         (select count(*) from visitors where installed_at is not null), (select count(*) from profiles)
+$$;
+
+-- people and games in equal slices of time: the hours of one day
+create or replace function public.admin_buckets(from_ts timestamptz, to_ts timestamptz, bucket_secs integer, offset_secs integer default 0)
+returns table (bucket bigint, people bigint, games bigint)
+language sql stable set search_path = 'public', 'pg_temp' as $$
+  select floor((extract(epoch from at) + offset_secs) / bucket_secs)::bigint, count(distinct device_id), count(*) filter (where kind = 'game')
+  from visit_log where at >= from_ts and at < to_ts group by 1
+$$;
+
+-- how many players stand on each rank and how many keep a streak alive;
+-- somebody with an account is counted once, by the account
+create or replace function public.admin_levels(mins integer[]) returns jsonb
+language sql stable set search_path = 'public', 'pg_temp' as $$
+  with p as (
+    select points, streak, streak_best, streak_day from profiles
+    union all select points, streak, streak_best, streak_day from visitors where user_id is null and games > 0
+  ), r as (select width_bucket(points, mins) i, count(*) n from p group by 1)
+  select jsonb_build_object(
+    'ranks', (select jsonb_agg(coalesce(r.n, 0) order by m.i) from generate_series(1, cardinality(mins)) m(i) left join r on r.i = m.i),
+    'alive', count(*) filter (where on_), 'three', count(*) filter (where on_ and streak >= 3),
+    'week', count(*) filter (where on_ and streak >= 7), 'best', max(streak_best))
+  from (select *, streak > 0 and streak_day >= (now() at time zone 'Europe/Moscow')::date - 1 on_ from p) x
+$$;
+
+-- friends called by a link and those who came by it, 7 days (as long as the log)
+create or replace function public.admin_invites() returns jsonb
+language sql stable set search_path = 'public', 'pg_temp' as $$
+  select jsonb_build_object('called', count(*) filter (where kind = 'invite_share'), 'came', count(*) filter (where kind = 'invite_join'))
+  from visit_log where at > now() - interval '7 days' and kind in ('invite_share', 'invite_join')
+$$;
+
+/* A nickname that breaks the rules, replaced by the owner. The player reads
+   about it once in the game (nick_notice). Taken names are refused by the
+   unique index. */
+create or replace function public.admin_rename(uid uuid, new_nick text) returns text
+language plpgsql set search_path = 'public', 'pg_temp' as $$
+declare old text;
+begin
+  select nick into old from profiles where id = uid for update;
+  if old is null then return null; end if;
+  update profiles set nick = new_nick, nick_notice = old where id = uid;
+  update visitors set last_nick = new_nick where user_id = uid;
+  update points_days set nick = new_nick where who = 'u:' || uid;
+  update tourney_wins set nick = new_nick where who = 'u:' || uid;
+  update cup_players set nick = new_nick where user_id = uid;
+  update reviews set nick = new_nick where user_id = uid;
+  return old;
+end $$;
+
+do $$ declare f text; begin
+  foreach f in array array['admin_src(text)', 'admin_growth(date)', 'admin_home()', 'admin_app(date)', 'admin_places(integer)', 'admin_sites(date)',
+    'admin_people(text,text,integer,integer)', 'admin_person(text)', 'admin_money(date)', 'admin_asks()', 'admin_heavy()', 'admin_health()', 'admin_totals()', 'admin_buckets(timestamptz,timestamptz,integer,integer)', 'admin_levels(integer[])', 'admin_invites()', 'admin_rename(uuid,text)'] loop
+    execute format('revoke all on function public.%s from public, anon, authenticated', f);
+    execute format('grant execute on function public.%s to service_role', f);
+  end loop;
+end $$;
