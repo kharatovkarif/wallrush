@@ -17,7 +17,7 @@ import { localDay } from '../public/js/streak.js';
 import { initPush, pushPublicKey, saveSub, dropSub, pushTick, sendTestPush, announceNow, sendUserPush } from './push.js';
 import { mountPages } from './pages.js';
 import { premiumConfigured, createCheckout, handleWebhook, claimByEmail, offerPrices, premiumState, cancelRenewal, stopCharging, CURRENCIES, startPremiumSync, resumeRenewal, REMIND_AHEAD, lastCharge, chargeText, rubToUsd, usdRates, stopPremiumSync } from './premium.js';
-import { headers, limit, allow, ldJson, esc, TEXT_PAGE_CSP } from './guard.js';
+import { headers, limit, allow, ldJson, esc, MAIL, TEXT_PAGE_CSP } from './guard.js';
 import { mountAdmin } from './admin.js';
 import { exportAccount, withdraw, withdrawState, report, reviewNick, startPrivacySweep } from './privacy.js';
 import { createClient } from '@supabase/supabase-js';
@@ -1082,7 +1082,7 @@ app.get('/reviews', async (req, res) => {
     Ratings are left inside the game after a match, by the players themselves — an account or ten matches played. Good and bad are both here, unedited; where we have answered, the answer is under the review.<br>
     Something here is illegal or insulting? Press ⚑ under the review inside the game, or write to us.<br>
     <a href="/">Play</a> · <a href="/rules">Rules</a> · <a href="/help">Help</a> · <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a> · <a href="/cookies">Cookies</a> · <a href="/ru">Русский</a><br>
-    Email: <a href="mailto:ads@wallrush.online">ads@wallrush.online</a>
+    Email: ${MAIL}
   </footer>
 </div>
 </body>

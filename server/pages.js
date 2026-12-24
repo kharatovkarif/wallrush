@@ -24,7 +24,7 @@ import { createHash } from 'crypto';
 import { fileURLToPath } from 'url';
 import { I18N } from '../public/js/i18n.js';
 import { LEGAL, hasLegal, legalUpdated } from '../public/js/legal.js';
-import { ldJson, TEXT_PAGE_CSP } from './guard.js';
+import { ldJson, MAIL, TEXT_PAGE_CSP } from './guard.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUB = path.join(__dirname, '../public');
@@ -36,7 +36,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<
 // documents, and on a page they should be tappable.
 const linkify = (s) => s
   .replace(/@Karoboev/g, '<a href="https://t.me/Karoboev">@Karoboev</a>')
-  .replace(/ads@wallrush\.online/g, '<a href="mailto:ads@wallrush.online">ads@wallrush.online</a>')
+  .replace(/ads@wallrush\.online/g, MAIL)
   // our own pages named in the text, e.g. wallrush.online/delete-account
   .replace(/(^|[\s(«])wallrush\.online(\/[a-z0-9/-]+)/g, '$1<a href="$2">wallrush.online$2</a>');
 
@@ -227,8 +227,8 @@ const navRow = (lang, here) => NAV[lang]
   .join('');
 
 const FOOT = {
-  ru: `WallRush — бесплатная онлайн-игра «Кворидор». <a href="/">Играть</a> · <a href="/ru/usloviya">Условия</a> · <a href="/ru/konfidencialnost">Конфиденциальность</a> · <a href="/ru/cookies">Cookie</a><br>Почта: <a href="mailto:ads@wallrush.online">ads@wallrush.online</a>`,
-  en: `WallRush — a free online game of Quoridor. <a href="/">Play</a> · <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a> · <a href="/cookies">Cookies</a><br>Email: <a href="mailto:ads@wallrush.online">ads@wallrush.online</a>`,
+  ru: `WallRush — бесплатная онлайн-игра «Кворидор». <a href="/">Играть</a> · <a href="/ru/usloviya">Условия</a> · <a href="/ru/konfidencialnost">Конфиденциальность</a> · <a href="/ru/cookies">Cookie</a><br>Почта: ${MAIL}`,
+  en: `WallRush — a free online game of Quoridor. <a href="/">Play</a> · <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a> · <a href="/cookies">Cookies</a><br>Email: ${MAIL}`,
 };
 
 // The one thing that is not translated text: the game itself, described for a

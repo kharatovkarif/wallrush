@@ -47,6 +47,11 @@ export function headers(req, res, next) {
   res.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   next();
 }
+/* Our address on those pages. Cloudflare swaps every address it finds for
+   "[email protected]" and a script that puts it back, and these pages run no
+   scripts, so readers saw no address at all. The comments tell it to leave
+   this one alone. */
+export const MAIL = '<!--email_off--><a href="mailto:ads@wallrush.online">ads@wallrush.online</a><!--/email_off-->';
 export const TEXT_PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'";
 
 /* ---------- the owner's sign-in ----------

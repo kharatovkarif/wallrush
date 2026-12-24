@@ -122,7 +122,9 @@ try {
   assert(!html.includes('<script>alert') && html.includes('\\u003c/script'), 'a review cannot open a tag');
   assert(rv.headers.get('content-security-policy'));
   for (const p of ['/terms', '/privacy', '/cookies', '/delete-account', '/ru/cookies', '/ru/usloviya', '/ru/konfidencialnost', '/ru/udalenie-akkaunta']) {
-    const r = await fetch(base + p); assert.equal(r.status, 200, p); assert(/Revision of 22|Редакция от 22/.test(await r.text()), p);
+    const r = await fetch(base + p), t = await r.text(); assert.equal(r.status, 200, p); assert(/Revision of 22|Редакция от 22/.test(t), p);
+    // Cloudflare hides an address that is not between its own marks
+    assert(t.includes('mailto:ads@') && !t.replace(/<!--email_off-->[\s\S]*?<!--\/email_off-->/g, '').replace(/<(script|head)[\s\S]*?<\/\1>/g, '').includes('ads@'), p + ': a bare address');
   }
 
   // the admin
