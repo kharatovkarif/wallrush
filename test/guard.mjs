@@ -136,8 +136,11 @@ try {
   const set = into.headers.get('set-cookie'); assert(/HttpOnly/.test(set) && /SameSite=Lax/.test(set) && !set.includes('test-key'));
   const cookie = set.split(';')[0];
   assert.equal((await adm('/admin?view=premium', { cookie })).headers.get('location'), '/admin/money', 'an old bookmark finds its page');
+  assert.equal((await adm('/admin/growth', { cookie })).headers.get('location'), '/admin/number?k=fresh'); assert.equal((await adm('/admin/asks', { cookie })).headers.get('location'), '/admin/letters');
+  assert.equal((await adm('/admin/font/inter-latin.woff2')).status, 404); const font = await adm('/admin/font/inter-latin.woff2', { cookie });
+  assert.equal(font.headers.get('content-type'), 'font/woff2'); assert.match(font.headers.get('cache-control'), /private.*immutable/); assert.equal((await adm('/admin/font/..%2fguard.js', { cookie })).status, 302);
   assert.equal((await adm('/admin?view=constructor', { cookie })).status, 200);
-  for (const p of ['', '/growth', '/app', '/players', '/player?w=u:' + UID, '/money', '/asks', '/reviews', '/fair', '/live', '/day', '/health']) {
+  for (const p of ['', '/number?k=fresh', '/number?k=app', '/players', '/players?f=odd', '/player?w=u:' + UID, '/money', '/letters', '/letter?id=9', '/ask?id=1', '/live', '/health']) {
     assert.equal((await adm('/admin' + p)).status, 404, p + ' without the key');
     const r = await adm('/admin' + p, { cookie }); const t = await r.text();
     assert.equal(r.status, 200, p + log.slice(-300)); assert(!t.includes('test-key') && !/undefined|NaN|\[object|Не получилось/.test(t.replace(/<script[\s\S]*?<\/script>/g, '')), p);
@@ -165,11 +168,11 @@ try {
   const wd = await (await post('/api/premium/withdraw', {}, me)).json(); assert(wd.ok && wd.id && wd.at, JSON.stringify(wd) + log.slice(-400));
   const wd2 = await (await post('/api/premium/withdraw', {}, me)).json(); assert.equal(wd2.id, wd.id, 'asked twice, one request');
   assert.equal((await (await fetch(base + '/api/profile', { headers: me })).json()).profile?.premium_withdraw?.id, wd.id);
-  assert.match(await (await adm('/admin/asks', { cookie })).text(), /Вернуть деньги за Premium[\s\S]*Жалоба/);
-  assert.equal(await to({ do: 'refunded', id: wd.id }), '/admin/asks?ok=refunded', log.slice(-300));
+  assert.match(await (await adm('/admin/letters', { cookie })).text(), /Просит вернуть деньги[\s\S]*Жалоба/); assert.match(await (await adm('/admin/ask?id=' + wd.id, { cookie })).text(), /Верни деньги в lava\.top[\s\S]*Деньги вернул/);
+  assert.equal(await to({ do: 'refunded', id: wd.id }), '/admin/letters?ok=refunded', log.slice(-300));
   assert(writes.some(w => w.table === 'premium_contracts' && w.body.status === 'refunded' && w.q.includes('c1')), 'the Premium goes with the money');
   assert(writes.some(w => w.table === 'player_requests' && w.method === 'PATCH' && w.body.done_at && w.q.includes('eq.' + wd.id)));
-  assert.equal(await to({ do: 'refunded', id: 999 }), '/admin/asks?no=gone');
+  assert.equal(await to({ do: 'refunded', id: 999 }), '/admin/letters?no=gone');
   assert.equal((await adm('/api/account/export')).status, 401);
   const copy = await (await fetch(base + '/api/account/export', { headers: me })).json();
   assert.equal(copy.account.email, 'a@example.com'); assert.equal(copy.profile.nick, 'Alice');

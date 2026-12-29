@@ -1,9 +1,9 @@
 /* ---------- what the admin knows ----------
    The numbers come added up from the database (db/schema.sql, "the owner's
    admin") and are kept here for minutes, so opening pages costs it next to
-   nothing. The second half turns numbers into sentences: the owner asked for a
-   page that says what is going on, not for a page of digits. Those parts touch
-   nothing outside and are tested in test/admin.mjs. */
+   nothing. The second half turns numbers into plain words: better or worse
+   than yesterday, why, and what is waiting. Those parts touch nothing outside
+   and are tested in test/admin.mjs. */
 import { supa, mskDay } from './db.js';
 import { COUNTRIES } from './cup.js';
 
@@ -17,14 +17,13 @@ const WEEK = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
 const WEEK_FULL = ['воскресенье', 'понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота'];
 const at = (d) => new Date(d + 'T00:00:00Z');
 export const dayName = (d) => `${at(d).getUTCDate()} ${MONTHS[at(d).getUTCMonth()]}`;
-export const dayWeek = (d) => `${WEEK[at(d).getUTCDay()]}, ${dayName(d)}`;
+export const weekDay = (d) => WEEK[at(d).getUTCDay()];
 export const dayFull = (d) => `${WEEK_FULL[at(d).getUTCDay()]}, ${dayName(d)}`;
 export const dayShort = (d) => `${d.slice(8, 10)}.${d.slice(5, 7)}`;
 const msk = (t) => new Date(new Date(t).getTime() + 3 * 3600e3).toISOString();
 export const dayOf = (t) => msk(t).slice(0, 10);
 export const clock = (t) => msk(t).slice(11, 16);
 export const stamp = (t) => t ? `${dayShort(dayOf(t))} ${clock(t)}` : '—';
-export const startOf = (d) => new Date(Date.parse(d + 'T00:00:00Z') - 3 * 3600e3).toISOString();
 
 /* ---------- words ---------- */
 export const num = (n) => Math.round(Number(n) || 0).toLocaleString('ru-RU');
@@ -46,7 +45,8 @@ export const ago = (t, now = Date.now()) => {
   const d = Math.floor(m / 1440);
   return d < 31 ? `${count(d, 'день', 'дня', 'дней')} назад` : dayShort(dayOf(t)) + '.' + dayOf(t).slice(2, 4);
 };
-// per cent of change, or nothing when there was nothing to compare with
+// per cent of change, or nothing when there was nothing to compare with: it
+// decides which words to use and is never shown, the owner is told in people
 export const change = (now, was) => was > 0 ? Math.round(100 * (now - was) / was) : null;
 const of100 = (part, all) => all ? Math.round(100 * part / all) : 0;
 
@@ -81,12 +81,8 @@ export const country = (tz) => {
 
 /* ---------- where players come from ---------- */
 export const DOORS = {
-  instagram: 'Instagram', google: 'Google', direct: 'Напрямую', app: 'Приложение', facebook: 'Facebook',
-  tiktok: 'TikTok', search: 'Другие поисковики', other: 'Другие сайты', none: 'Не записано',
-};
-export const DOOR_WHAT = {
-  direct: 'набрали адрес, открыли закладку или ссылку от друга', app: 'начали сразу в приложении из Google Play',
-  search: 'Яндекс, Bing, Brave, DuckDuckGo и другие',
+  instagram: 'Instagram', google: 'Поиск Google', direct: 'Сами или по ссылке друга', app: 'Приложение', facebook: 'Facebook',
+  tiktok: 'TikTok', search: 'Яндекс и другой поиск', other: 'Другие сайты', none: 'Неизвестно',
 };
 
 /* ---------- memory ----------
@@ -130,13 +126,9 @@ export const read = {
   home: () => keep('home', 45, () => ask('admin_home')),
   growth: () => keep('growth', 600, () => ask('admin_growth', { from_day: dayAdd(today(), -WEEKS8 - 1) }), 1800),
   days: () => keep('days', 300, () => perDay(dayAdd(today(), -WEEKS8), today()), 600),
-  between: (from, to) => keep(`between|${from}|${to}`, 300, () => perDay(from, to), 600),
   totals: () => keep('totals', 3600, async () => (await ask('admin_totals'))[0], 7200),
   app: () => keep('app', 300, () => ask('admin_app', { from_day: dayAdd(today(), -WEEKS8) }), 600),
   places: (days) => keep('places' + days, 900, () => ask('admin_places', { days }), 1800),
-  invites: () => keep('invites', 1800, () => ask('admin_invites'), 3600),
-  levels: (mins) => keep('levels', 3600, () => ask('admin_levels', { mins }), 7200),
-  sites: () => keep('sites', 1800, () => ask('admin_sites', { from_day: dayAdd(today(), -28) }), 3600),
   people: (kind, q, off, lim = 50) => keep(`people|${kind}|${off}|${lim}|${q}`, 60, () => ask('admin_people', { kind, q, lim, off })),
   person: (who) => keep('person|' + who, 15, () => ask('admin_person', { who })),
   money: () => keep('money', 120, () => ask('admin_money', { from_day: dayAdd(today(), -WEEKS8) })),
@@ -151,11 +143,14 @@ export const read = {
   }, 1800),
   asks: () => keep('asks', 20, () => ask('admin_asks')),
   heavy: () => keep('heavy', 600, () => ask('admin_heavy'), 1800),
-  health: () => keep('health', 300, () => ask('admin_health'), 600),
+  health: () => keep('health', 300, async () => ({ ...await ask('admin_health'), asked: Date.now() }), 600),
   reviews: (show, off, lim) => keep(`reviews|${show}|${off}`, 60, () => reviews(show, off, lim)),
+  review: (id) => keep('reviews|one|' + id, 15, async () => {
+    const { data, error } = await supa.from('reviews').select('id, nick, stars, body, lang, hidden, reply, created_at, user_id, device_id').eq('id', id).limit(1);
+    if (error) throw new Error('reviews: ' + error.message);
+    return data[0] || null;
+  }),
   stars: () => keep('stars', 300, () => ask('review_stats')),
-  hours: (d) => keep('hours|' + d, d === today() ? 60 : 3600, () => ask('admin_buckets', {
-    from_ts: startOf(d), to_ts: startOf(dayAdd(d, 1)), bucket_secs: 3600, offset_secs: 10800 })),
 };
 
 /* ---------- sums over the growth rows ({d, s, n, p, r, b1, b7}) ---------- */
@@ -183,98 +178,96 @@ export function staying(rows, day = today(), door = null) {
   return { people: a.n, played: of100(a.p, a.n), joined: of100(a.r, a.n), next: of100(a.b1, a.n), week: of100(b.b7, b.n) };
 }
 
-/* ---------- what is going on, in sentences ----------
-   Worst news first, five at the most. A change under ten per cent is a quiet
+/* ---------- today in one line ----------
+   What the owner reads first. A trouble comes before any number; less than
+   thirty people by this minute yesterday is too few to compare with. */
+export function verdict(home, trouble = '') {
+  if (trouble) return { tone: 'down', title: 'Есть поломка', text: trouble };
+  if (!home) return { tone: 'flat', title: 'Цифры не загрузились', text: 'База не ответила. Обнови страницу через минуту.' };
+  const a = home.people, b = home.people0, c = change(a, b), more = `Сегодня на ${num(Math.abs(a - b))} ${a > b ? 'больше' : 'меньше'}.`;
+  if (b < 30) return { tone: 'flat', title: 'День только начался', text: 'Сравнивать со вчера ещё рано.' };
+  const was = `Вчера в это же время было ${num(b)}.`;
+  if (c >= 5) return { tone: 'up', title: 'Лучше, чем вчера', text: `${was} ${more}` };
+  if (c <= -5) return { tone: 'down', title: 'Хуже, чем вчера', text: `${was} ${more}` };
+  return { tone: 'ok', title: 'Так же, как вчера', text: was };
+}
+
+/* ---------- the week, in sentences ----------
+   Worst news first, four at the most. A change under ten per cent is a quiet
    week and is said as such. */
-export function signals({ growth, days, app, money, gaps = [], day = today() }) {
-  const out = [], w = windows(7, day);
+export function week({ growth, app, money, gaps = [], day = today() }) {
+  const out = [], w = windows(7, day), from = (s) => DOORS[s].replace(/^С/, 'с').replace(/^П/, 'п').replace(/^Д/, 'д').replace(/^Н/, 'н');
   for (const g of gaps) {
     const ms = new Date(g.to) - new Date(g.from);
     if (ms < 30 * 60e3) continue;
     const a = dayOf(g.from), b = dayOf(g.to);
-    out.push({ tone: 'warn', rank: 100, title: `Сайт не работал ${span(ms)}`, href: '/admin/health',
-      text: `${dayName(a)} с ${clock(g.from)} до ${a === b ? '' : dayName(b) + ' '}${clock(g.to)}. Поэтому цифры за этот день и за неделю ниже обычных.` });
+    out.push({ tone: 'down', rank: 100, href: '/admin/health', title: `Игра не работала ${span(ms)}`,
+      text: `${dayName(a)} с ${clock(g.from)} до ${a === b ? '' : dayName(b) + ' '}${clock(g.to)}. Поэтому людей за неделю меньше.` });
   }
   if (growth?.length) {
-    const a = total(growth, w.from, w.to), b = total(growth, w.from0, w.to0), c = change(a.n, b.n);
+    const a = total(growth, w.from, w.to).n, b = total(growth, w.from0, w.to0).n, c = change(a, b);
     if (c !== null) {
-      const moved = Object.keys(DOORS).map((s) => {
+      const moved = Object.keys(DOORS).filter(s => s !== 'none').map((s) => {
         const x = total(growth, w.from, w.to, s).n, y = total(growth, w.from0, w.to0, s).n;
         return { s, x, y, diff: x - y };
       }).sort((x, y) => c < 0 ? x.diff - y.diff : y.diff - x.diff)[0];
-      const why = Math.abs(moved.diff) >= Math.abs(a.n - b.n) * 0.25
-        ? ` Сильнее всего ${c < 0 ? 'просел' : 'вырос'} источник «${DOORS[moved.s]}»: ${num(moved.x)}, было ${num(moved.y)}.` : '';
-      const help = c < 0 && ['instagram', 'tiktok', 'facebook'].includes(moved.s) && why ? ' Люди оттуда приходят в первые дни после нового ролика.' : '';
+      const why = Math.abs(moved.diff) >= Math.abs(a - b) * 0.25 ? ` Больше всего ${c < 0 ? 'убавилось' : 'прибавилось'} здесь: ${from(moved.s)}, ${num(moved.x)} вместо ${num(moved.y)}.` : '';
+      const help = c < 0 && why && ['instagram', 'tiktok', 'facebook'].includes(moved.s) ? ' Поможет новый ролик.' : '';
       out.push(Math.abs(c) < 10
-        ? { tone: 'flat', rank: 40, href: '/admin/growth', title: 'Новых игроков столько же, сколько неделей раньше', text: `За 7 дней пришли ${num(a.n)}, неделей раньше ${num(b.n)}.` }
-        : { tone: c < 0 ? 'down' : 'up', rank: c < 0 ? 90 : 60, href: '/admin/growth',
-          title: `Новых игроков стало ${c < 0 ? 'меньше' : 'больше'} на ${Math.abs(c)}%`,
-          text: `За 7 дней пришли ${num(a.n)}, неделей раньше ${num(b.n)}.${why}${help}` });
+        ? { tone: 'ok', rank: 40, href: '/admin/number?k=fresh', title: 'Новых людей столько же', text: `За неделю пришли ${num(a)}, неделей раньше ${num(b)}.` }
+        : { tone: c < 0 ? 'down' : 'up', rank: c < 0 ? 90 : 60, href: '/admin/number?k=fresh', title: `Новых людей стало ${c < 0 ? 'меньше' : 'больше'}`,
+          text: `За неделю пришли ${num(a)}, неделей раньше ${num(b)}.${why}${help}` });
     }
   }
   const l = launches(app, day), lc = l.now !== null && l.was >= 10 ? change(l.now, l.was) : null;
   if (lc !== null && Math.abs(lc) >= 10) {
-    out.push({ tone: lc < 0 ? 'down' : 'up', rank: lc < 0 ? 80 : 55, href: '/admin/app',
-      title: `Приложение ставят ${lc < 0 ? 'реже' : 'чаще'}: ${lc < 0 ? '−' : '+'}${Math.abs(lc)}%`,
-      text: `В день его впервые открывают ${count(l.now, 'человек', 'человека', 'человек')}, неделей раньше ${num(l.was)}.` });
-  }
-  if (days?.length) {
-    const t = (from, to) => { const r = days.filter(x => x.d >= from && x.d <= to); return r.length ? r.reduce((s, x) => s + x.people, 0) / r.length : 0; };
-    const a = t(w.from, w.to), b = t(w.from0, w.to0), c = change(a, b);
-    if (c !== null && Math.abs(c) >= 10) {
-      out.push({ tone: c < 0 ? 'down' : 'up', rank: c < 0 ? 70 : 50, href: '/admin/growth',
-        title: `В день заходят ${c < 0 ? 'меньше' : 'больше'} людей: ${c < 0 ? '−' : '+'}${Math.abs(c)}%`,
-        text: `В среднем ${num(a)} в день за неделю, неделей раньше ${num(b)}.` });
-    }
+    out.push({ tone: lc < 0 ? 'down' : 'up', rank: lc < 0 ? 80 : 55, href: '/admin/number?k=app', title: `Приложение скачивают ${lc < 0 ? 'реже' : 'чаще'}`,
+      text: `Сейчас в день ${num(l.now)}, неделей раньше было ${num(l.was)}.` });
   }
   if (money?.days) {
     const mine = money.days.filter(x => x.d >= w.from && x.d <= w.to);
     const opened = mine.reduce((s, x) => s + x.opened, 0), paid = mine.reduce((s, x) => s + x.paid, 0);
-    if (opened >= 5 || paid) {
-      out.push(paid
-        ? { tone: 'up', rank: 65, href: '/admin/money', title: `Premium купили ${count(paid, 'раз', 'раза', 'раз')} за неделю`, text: `Страницу оплаты открыли ${count(opened, 'раз', 'раза', 'раз')}.` }
-        : { tone: 'warn', rank: 60, href: '/admin/money', title: 'Premium смотрят, но не покупают',
-          text: `За 7 дней страницу оплаты открыли ${count(opened, 'раз', 'раза', 'раз')}, оплат нет.` });
-    }
+    if (paid) out.push({ tone: 'up', rank: 65, href: '/admin/money', title: `Premium купили ${count(paid, 'раз', 'раза', 'раз')}`, text: `За неделю оплату открывали ${count(opened, 'раз', 'раза', 'раз')}.` });
+    else if (opened >= 5) out.push({ tone: 'flat', rank: 60, href: '/admin/money', title: 'Premium смотрят, но не покупают', text: `За неделю оплату открывали ${count(opened, 'раз', 'раза', 'раз')}, никто не купил.` });
   }
   if (growth?.length) {
     const all = Object.keys(DOORS).filter(s => s !== 'none').map(s => ({ s, ...staying(growth, day, s) })).filter(x => x.people >= 100).sort((a, b) => b.next - a.next);
     const best = all[0], worst = all.at(-1);
     if (best && worst && best.next >= worst.next + 5) {
-      out.push({ tone: 'ok', rank: 45, href: '/admin/growth',
-        title: best.s === 'app' ? 'Лучше всего остаются те, кто начал в приложении' : `Лучше всего остаются из источника «${DOORS[best.s]}»`,
-        text: `На следующий день возвращаются ${num(best.next)} из 100. Хуже всего — «${DOORS[worst.s]}»: ${num(worst.next)} из 100.` });
+      out.push({ tone: 'ok', rank: 45, href: '/admin/number?k=fresh', title: best.s === 'app' ? 'Кто скачал приложение, тот остаётся' : `Лучше всех остаются: ${from(best.s)}`,
+        text: `Из 100 новых людей назавтра возвращаются ${num(best.next)}. Хуже всего: ${from(worst.s)}, только ${num(worst.next)}.` });
     }
   }
-  return out.sort((a, b) => b.rank - a.rank).slice(0, 6);
+  return out.sort((a, b) => b.rank - a.rank).slice(0, 4);
 }
 
-/* ---------- what is waiting for the owner ---------- */
-export function todos({ home = {}, heavy = {}, money = {}, bots = '', sync = null, knock = false, refundDays = 14 }) {
+/* ---------- what is waiting for the owner ----------
+   Only what needs a decision or a hand. Good reviews and players who play too
+   much can wait: they are on their own pages, not here. */
+export function todos({ home = {}, money = {}, knock = false, refundDays = 14 }) {
   const out = [], add = (o) => out.push(o);
-  if (home.refunds) {
-    const till = dayOf(new Date(home.refund_at).getTime() + refundDays * DAY);
-    add({ icon: '💸', tone: 'bad', n: home.refunds, href: '/admin/asks', title: 'Вернуть деньги за Premium', text: `первую заявку — до ${dayName(till)}` });
-  }
-  if (money.late?.length) add({ icon: '✋', tone: 'bad', n: money.late.length, href: '/admin/money', title: 'Отменить подписку в lava.top вручную', text: 'игрок выключил автопродление, а lava.top не отменила' });
-  if (bots) add({ icon: '🤖', tone: 'bad', n: '!', href: '/admin/health', title: 'Боты', text: bots });
-  if (sync && sync.at && sync.ok === false) add({ icon: '💳', tone: 'bad', n: '!', href: '/admin/health', title: 'lava.top не отвечает', text: 'новые оплаты пока не видны, проверка повторится сама' });
-  if (knock) add({ icon: '🔑', tone: 'warn', n: '!', href: '/admin/money', title: 'lava.top не может достучаться до игры', text: 'Premium после оплаты приходит с опозданием до 10 минут. Как исправить — внутри' });
-  if (home.reports) add({ icon: '🚩', tone: 'warn', n: home.reports, href: '/admin/asks', title: 'Жалобы игроков', text: 'посмотреть и решить' });
-  if (home.bad) add({ icon: '😕', tone: 'warn', n: home.bad, href: '/admin/reviews?show=bad', title: 'Плохие отзывы без ответа', text: '1–3 звезды, за 30 дней' });
-  if (home.reviews - home.bad > 0) add({ icon: '💬', tone: 'flat', n: home.reviews - home.bad, href: '/admin/reviews', title: 'Хорошие отзывы без ответа', text: '4–5 звёзд, за 30 дней' });
-  const odd = (heavy.many || []).filter(x => !x.off).length;
-  if (odd) add({ icon: '🕵️', tone: 'flat', n: odd, href: '/admin/fair', title: 'Играют подозрительно много', text: '150 партий в день и больше' });
+  if (home.refunds) add({ icon: 'back', color: 'red', n: home.refunds, href: '/admin/letters', title: 'Вернуть деньги игроку', text: `Успей до ${dayName(dayOf(new Date(home.refund_at).getTime() + refundDays * DAY))}` });
+  if (money.late?.length) add({ icon: 'stop', color: 'red', n: money.late.length, href: '/admin/money', title: 'Отменить подписку в lava.top', text: 'Игрок отказался, а lava.top ещё спишет деньги' });
+  if (home.reports) add({ icon: 'flag', color: 'orange', n: home.reports, href: '/admin/letters', title: 'Разобрать жалобы', text: 'Посмотри и нажми одну кнопку' });
+  if (home.bad) add({ icon: 'star', color: 'yellow', n: home.bad, href: '/admin/letters?show=bad', title: 'Ответить на плохие отзывы', text: 'Готовый ответ уже написан' });
+  if (knock) add({ icon: 'card', color: 'blue', n: '', href: '/admin/money#fix', title: 'Починить оплату', text: 'Premium приходит с опозданием, до 10 минут' });
   return out;
 }
 
-// what is wrong with the bots, or nothing
+/* What does not work right now, in a few words, or nothing. */
+export function troubles({ bots, uptime, sync, held = 0, health = null }) {
+  const b = botTrouble(bots, uptime), out = [];
+  if (b) out.push({ what: 'bots', text: 'Боты не играют: ' + b + '.' });
+  if (sync?.at && sync.ok === false) out.push({ what: 'pay', text: 'Оплата: lava.top не отвечает.' });
+  // a quiet quarter of an hour does not happen here: the log gets a line every few seconds
+  if (held > 5000 || (health?.last && health.asked - new Date(health.last) > 15 * 60e3)) out.push({ what: 'base', text: 'База не записывает партии.' });
+  return out;
+}
 export function botTrouble(b, uptime) {
-  if (!b.ready) return 'не запустились';
-  if (b.lastError) return 'сбой в лобби: ' + String(b.lastError).slice(0, 120);
-  if (b.awake === 0) return 'ни одного за столом';
-  if (b.idle === 0) return 'свободных нет, новых партий с ботами не будет';
-  if (uptime > 900 && b.gamesSinceBoot === 0) return 'ни одной партии после запуска сервера';
-  if (b.waitingTooLong > 5) return `${b.waitingTooLong} застряли в комнатах`;
+  if (!b.ready) return uptime < 120 ? '' : 'не запустились';
+  if (b.awake === 0) return 'ни одного за столом' + (b.lastError ? ` (${String(b.lastError).slice(0, 80)})` : '');
+  if (b.idle === 0) return 'свободных нет';
+  if (uptime > 900 && b.gamesSinceBoot === 0) return 'ни одной партии после запуска';
+  if (b.waitingTooLong > 5) return `${b.waitingTooLong} застряли`;
   return '';
 }
